@@ -1,601 +1,486 @@
 import asyncio
-import hashlib
+import html
 import json
 import os
+import re
 import time
 import uuid
-from contextlib import asynccontextmanager
 from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from google import genai
 from google.genai import types
 
-# ==============================================================================
-# 1. APP SETUP & CONFIG
-# ==============================================================================
+# --- 1. CONFIG & AUTO-DISCOVERED SCHEMA ---
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
-
 load_dotenv(BASE_DIR / "env.env")
 
 PRIMARY_MODEL = "gemini-3.5-flash-lite"
-FORM_ID = "insurance-proposal-v1"
+UI_CACHE, FIELD_GUIDE_CACHE = {}, {}
+DATA_LOCK = asyncio.Lock()
+key_index = 0
 
 
-class FormSchemaParser(HTMLParser):
-    """Automatically reads form field names and labels from index.html."""
+def load_form_schema(html_text=None):
+    """Auto-read title, sections, and field labels from any HTML form (no fixed IDs)."""
+    if html_text is None:
+        p = BASE_DIR / "index.html"
+        if not p.exists():
+            return "Web Application", [], {}
+        html_text = p.read_text(encoding="utf-8")
 
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.in_form = False
-        self.current_label_for: str | None = None
-        self.label_buf: list[str] = []
-        self.labels: dict[str, str] = {}
-        self.fields: list[tuple[str, str]] = []
+    t = (
+        re.search(r'<h2[^>]*id="formTitle"[^>]*>(.*?)</h2>', html_text, re.DOTALL)
+        or re.search(r"<h[12][^>]*>(.*?)</h[12]>", html_text, re.DOTALL)
+        or re.search(r"<title[^>]*>(.*?)</title>", html_text, re.DOTALL)
+    )
+    title = " ".join(html.unescape(re.sub(r"<[^>]+>", "", t.group(1))).split()) if t else "Web Application"
+    f = re.search(r'<form[^>]*id="proposalForm"[^>]*>(.*?)</form>', html_text, re.DOTALL) or re.search(r"<form\b[^>]*>(.*?)</form>", html_text, re.DOTALL)
+    body = f.group(1) if f else html_text
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attr_map = {k.lower(): (v or "") for k, v in attrs}
-        if tag == "form" and attr_map.get("id") == "proposalForm":
-            self.in_form = True
-        if not self.in_form:
-            return
-        if tag == "label" and attr_map.get("for"):
-            self.current_label_for = attr_map["for"]
-            self.label_buf = []
-        elif tag in {"input", "select", "textarea"}:
-            name = attr_map.get("name") or attr_map.get("data-field") or attr_map.get("id")
-            if name:
-                self.fields.append((name, attr_map.get("id", name)))
-
-    def handle_data(self, data: str) -> None:
-        if self.in_form and self.current_label_for is not None:
-            self.label_buf.append(data)
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag == "label" and self.current_label_for is not None:
-            text = " ".join("".join(self.label_buf).replace("*", "").split())
-            if text:
-                self.labels[self.current_label_for] = text[:80]
-            self.current_label_for = None
-        elif tag == "form" and self.in_form:
-            self.in_form = False
+    sections = list(dict.fromkeys(re.findall(r'data-section="([^"]+)"', body)))
+    labels = {
+        fid: " ".join(html.unescape(re.sub(r"<[^>]+>", "", lhtml)).replace("*", "").split())[:80]
+        for fid, lhtml in re.findall(r'<label[^>]*for="([^"]+)"[^>]*>(.*?)</label>', body, re.DOTALL)
+    }
+    fields = {}
+    for tag in re.findall(r"<(?:input|select|textarea)\b[^>]*>", body):
+        nm = re.search(r'(?:name|data-field|id)="([^"]+)"', tag)
+        im = re.search(r'id="([^"]+)"', tag)
+        if nm:
+            fields[nm.group(1)] = labels.get(im.group(1) if im else nm.group(1), nm.group(1))
+    return title, sections, fields
 
 
-def load_form_fields() -> dict[str, str]:
-    """Auto-fetch all form fields and labels directly from index.html."""
-    html_path = BASE_DIR / "index.html"
-    if not html_path.exists():
-        return {}
-    parser = FormSchemaParser()
-    parser.feed(html_path.read_text(encoding="utf-8"))
-    parser.close()
-    return {name: parser.labels.get(el_id, name) for name, el_id in parser.fields}
+FORM_TITLE, FORM_SECTIONS, FORM_FIELDS = load_form_schema()
 
 
-# Auto-discovered from index.html at startup (no hardcoded field list)
-FORM_FIELDS: dict[str, str] = load_form_fields()
-
-UI_CACHE: dict[str, str] = {}
-FIELD_GUIDE_CACHE: dict[str, dict[str, str]] = {}
-_CLIENTS: dict[tuple[str, int], genai.Client] = {}
-_current_key_index = 0
-db_lock = asyncio.Lock()
-
-
-# ==============================================================================
-# 2. GEMINI CLIENT & ROTATION
-# ==============================================================================
-def get_api_keys() -> list[str]:
-    """Read Gemini API keys from environment variables."""
-    raw = os.getenv("GEMINI_API_KEYS", "")
-    keys = [k.strip() for k in raw.split(",") if k.strip()]
-    if not keys:
-        single = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        if single:
-            keys.append(single.strip())
+# --- 2. GEMINI HELPER (KEY ROTATION + TIMEOUT) ---
+def get_api_keys():
+    keys = [k.strip() for k in os.getenv("GEMINI_API_KEYS", "").split(",") if k.strip()]
+    if not keys and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        keys.append((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")).strip())
     return keys
 
 
-def get_next_client() -> tuple[genai.Client, str]:
-    """Return the next cached Gemini client in rotation for the active event loop."""
-    global _current_key_index
-    keys = get_api_keys()
-    if not keys:
-        raise RuntimeError("No Gemini API keys configured.")
-
-    key = keys[_current_key_index % len(keys)]
-    _current_key_index = (_current_key_index + 1) % len(keys)
-    try:
-        loop_id = id(asyncio.get_running_loop())
-    except RuntimeError:
-        loop_id = 0
-    cache_id = (key, loop_id)
-    if cache_id not in _CLIENTS:
-        _CLIENTS[cache_id] = genai.Client(api_key=key)
-    return _CLIENTS[cache_id], key
+def parse_json(text):
+    return json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip()))
 
 
-def _parse_json(raw: str) -> Any:
-    cleaned = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    return json.loads(cleaned)
-
-
-async def ask_gemini(
-    prompt: str,
-    *,
-    system_instruction: str | None = None,
-    json_mode: bool = False,
-    timeout: float = 4.0,
-) -> str | None:
-    """Call Gemini with automatic key rotation and timeout."""
+async def ask_gemini(prompt, system=None, json_mode=False, timeout=5.0):
+    global key_index
     keys = get_api_keys()
     if not keys:
         return None
-
-    config_args: dict[str, Any] = {"temperature": 0.15}
-    if system_instruction:
-        config_args["system_instruction"] = system_instruction
+    cfg = {"temperature": 0.15}
+    if system:
+        cfg["system_instruction"] = system
     if json_mode:
-        config_args["response_mime_type"] = "application/json"
+        cfg["response_mime_type"] = "application/json"
 
     for _ in range(min(len(keys), 3)):
+        key = keys[key_index % len(keys)]
+        key_index += 1
         try:
-            client, _ = get_next_client()
-            response = await asyncio.wait_for(
-                client.aio.models.generate_content(
-                    model=PRIMARY_MODEL,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(**config_args),
-                ),
+            client = genai.Client(api_key=key)
+            res = await asyncio.wait_for(
+                client.aio.models.generate_content(model=PRIMARY_MODEL, contents=prompt, config=types.GenerateContentConfig(**cfg)),
                 timeout=timeout,
             )
-            return response.text.strip()
+            return res.text.strip()
         except Exception:
             continue
     return None
 
 
-# ==============================================================================
-# 3. AI-GENERATED FIELD GUIDANCE (BATCH WARMUP + LIVE ON-DEMAND)
-# ==============================================================================
-def _pack_guide(guide: str, example: str) -> dict[str, str]:
-    return {"guide": guide, "example": example, "what": guide, "how": example}
+# --- 3. AI ELEMENT / FIELD GUIDANCE (ANY FRONTEND) ---
+def safe_token(value, fallback="item"):
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", str(value or ""))[:40]
+    return cleaned or fallback
 
 
-async def warm_field_guides() -> None:
-    """Ask Gemini once at startup to generate guides & examples for all form fields."""
-    if not get_api_keys():
+async def warm_field_guides(custom_fields=None, app_title=FORM_TITLE, page_context=""):
+    target_fields = custom_fields if custom_fields else FORM_FIELDS
+    if (not custom_fields and FIELD_GUIDE_CACHE) or not get_api_keys() or not target_fields:
         return
-
-    fields_json = json.dumps(FORM_FIELDS, ensure_ascii=False)
     prompt = (
-        "Generate concise Indian insurance form help for every field key below.\n"
-        "Return a JSON object mapping each key to {\"guide\": \"max 10 words\", \"example\": \"max 5 words\"}.\n"
-        f"Fields: {fields_json}"
+        f"Generate short helpful tooltips for '{app_title}'. "
+        'Return JSON mapping each key to {"guide": "max 10 words", "example": "max 5 words"}: '
+        + json.dumps(target_fields, ensure_ascii=False)
     )
     raw = await ask_gemini(prompt, json_mode=True, timeout=12.0)
     if not raw:
         return
     try:
-        parsed = _parse_json(raw)
-        if isinstance(parsed, dict):
-            for key, item in parsed.items():
-                if key in FORM_FIELDS and isinstance(item, dict):
-                    g = str(item.get("guide", "")).strip()
-                    e = str(item.get("example", "")).strip()
-                    if g and e and key not in FIELD_GUIDE_CACHE:
-                        FIELD_GUIDE_CACHE[key] = _pack_guide(g, e)
+        for k, v in parse_json(raw).items():
+            if k in target_fields and isinstance(v, dict) and v.get("guide") and v.get("example"):
+                cache_key = f"{page_context}:{k}" if page_context else k
+                FIELD_GUIDE_CACHE[cache_key] = {"guide": str(v["guide"]).strip(), "example": str(v["example"]).strip()}
     except Exception:
         pass
 
 
-async def _generate_field_guidance(field_name: str, field_label: str) -> tuple[dict[str, str], str]:
-    """Return Gemini-generated field guidance (cached or live)."""
-    if field_name in FIELD_GUIDE_CACHE:
-        return FIELD_GUIDE_CACHE[field_name], "GEMINI_CACHE"
-
-    prompt = (
-        "Return pure JSON with:\n"
-        '- "guide": 1 short helpful tip on what to choose/enter (max 10 words, no filler).\n'
-        '- "example": 1 realistic example value (max 5 words).\n'
-        f'Field: "{field_label}" (key: "{field_name}")'
+async def get_field_guidance(name, label, page_context=""):
+    cache_key = f"{page_context}:{name}" if page_context else name
+    if cache_key in FIELD_GUIDE_CACHE:
+        return FIELD_GUIDE_CACHE[cache_key], "GEMINI_CACHE"
+    ctx_note = f" on a '{page_context}' page" if page_context else ""
+    raw = await ask_gemini(
+        f'Return JSON {{"guide": "max 10 words tip", "example": "max 5 words"}} for UI element "{label}" ({name}){ctx_note}.',
+        json_mode=True, timeout=4.5,
     )
-    raw = await ask_gemini(prompt, json_mode=True, timeout=4.5)
     if raw:
         try:
-            data = _parse_json(raw)
-            guide = str(data.get("guide", data.get("what", ""))).strip()
-            example = str(data.get("example", data.get("how", ""))).strip()
-            if guide and example:
-                packed = _pack_guide(guide, example)
-                FIELD_GUIDE_CACHE[field_name] = packed
-                return packed, "GEMINI_LIVE"
+            d = parse_json(raw)
+            g, e = str(d.get("guide", "")).strip(), str(d.get("example", "")).strip()
+            if g and e:
+                FIELD_GUIDE_CACHE[cache_key] = {"guide": g, "example": e}
+                return FIELD_GUIDE_CACHE[cache_key], "GEMINI_LIVE"
         except Exception:
             pass
-
-    # Minimal offline safety message only if Gemini is completely unreachable
-    return _pack_guide(f"Provide accurate details for {field_label}.", "Valid entry"), "OFFLINE_FALLBACK"
+    return {"guide": f"Helpful context for {label}.", "example": "Standard input"}, "OFFLINE_FALLBACK"
 
 
-# ==============================================================================
-# 4. AI-GENERATED WIZARD HTML & AST SECURITY CHECK
-# ==============================================================================
-SYSTEM_PROMPT = """You are AuraGen, an adaptive UI architect for privacy-first insurance proposal forms.
+# --- 4. UNIVERSAL ADAPTIVE UI & SAFETY VALIDATOR (NO FIXED IDS) ---
+def build_wizard_prompt(title=FORM_TITLE, sections=FORM_SECTIONS, form_tag_id="wizardForm", slots=None, actions=None):
+    form_tag_id = safe_token(form_tag_id, "wizardForm")
+    slots = [safe_token(s, "slot") for s in (slots or ["wizardFields", "wizardProgress", "wizardStatus"])]
+    actions = [safe_token(a, "action") for a in (actions or ["previous", "next", "confirm", "restore"])]
+    sec_rule = f"from: {', '.join(sections)}" if sections else "or omit data-start-section"
+    slots_html = "".join(f'<div id="{s}"></div>' for s in slots)
+    btn_classes = {"previous": "btn-ghost", "next": "btn-primary", "confirm": "btn-success", "restore": "btn-ghost"}
+    btn_labels = {"previous": "Previous", "next": "Next section", "confirm": "Confirm &amp; Finish", "restore": "Back to Full Form"}
+    btns_html = "".join(f'<button type="button" class="{btn_classes.get(a, "btn-ghost")}" data-action="{a}">{btn_labels.get(a, a.title())}</button>' for a in actions)
+    return (
+        f"You are AuraGen, an adaptive UI generator for '{html.escape(str(title))}'. Output compact raw HTML only (no markdown fences).\n"
+        '- Root: <div class="wizard-box">...</div> with tailored <h2>, short <p>, and <div class="wizard-callout"><strong>...</strong><ul class="wizard-checklist"><li>...</li></ul></div> (2-3 items, no PII).\n'
+        f'- One <form id="{form_tag_id}" data-start-section="SECTION"> ({sec_rule}) containing {slots_html}, and:\n'
+        f'<div class="wizard-actions">{btns_html}</div>\n'
+        "- Never use <input>, <select>, <textarea>, <style>, <script>, comments, or javascript:/data: URLs."
+    )
 
-Output compact, raw, valid HTML only (no markdown fences, no explanations, no extra whitespace).
-Adapt the wizard shell to the user's trigger and incomplete sections:
-- Root MUST be <div class="wizard-box">...</div>.
-- Include a tailored <h2> and short <p> explaining how this guided view helps with their situation.
-- Include a <div class="wizard-callout"> with a short <strong> heading and a <ul class="wizard-checklist"><li>...</li></ul> (2-3 concise items, no PII).
-- Must contain exactly one <form id="wizardForm" data-start-section="SECTION">, where SECTION is the best starting section from: policy, personal, employment, contact, kyc.
-- Inside <form>, include <div id="wizardFields"></div>, <div id="wizardProgress"></div>, <div id="wizardStatus"></div>, and exact action buttons:
-<div class="wizard-actions"><button type="button" class="btn-ghost" data-action="previous">Previous</button><button type="button" class="btn-primary" data-action="next">Next section</button><button type="button" class="btn-success" data-action="confirm">Confirm &amp; Finish</button><button type="button" class="btn-ghost" data-action="restore">Back to Full Form</button></div>
-- Never use <input>, <select>, <textarea>, <style>, <script>, comments, or onclick/javascript: URLs."""
+
+UNIVERSAL_PROMPT = """You are AuraGen, a universal self-healing UI generator for any website or web app (e-commerce, SaaS, booking, dashboards, or forms).
+Output compact raw HTML only (no markdown fences, no explanations).
+- Root MUST be <div class="auragen-assist-panel">...</div>.
+- Include a tailored <h2>, short reassuring <p>, a <div class="wizard-callout"><strong>...</strong><ul class="wizard-checklist"><li>...</li></ul></div> with 2-3 clear next steps, and optional <div class="wizard-actions"><button type="button" class="btn-primary" data-action="apply">...</button><button type="button" class="btn-ghost" data-action="dismiss">Dismiss</button></div>.
+- Allowed tags ONLY: div, section, p, h2, h3, label, button, span, strong, ul, li.
+- Allowed attrs ONLY: class, id, type, data-action, data-target. Never use <script>, <style>, <input>, onclick, comments, or javascript:/data: URLs."""
 
 
-class HTMLSecurityParser(HTMLParser):
-    """Validates AI-generated HTML to block scripts, unsafe attributes, or missing slots."""
+SYSTEM_PROMPT = build_wizard_prompt()
 
-    ALLOWED_TAGS = {"div", "form", "p", "h2", "h3", "label", "button", "span", "strong", "ul", "li"}
-    ALLOWED_ATTRS = {"class", "id", "type", "data-action", "data-start-section"}
-    VALID_SECTIONS = {"policy", "personal", "employment", "contact", "kyc"}
-    REQUIRED_ACTIONS = {"previous", "next", "confirm", "restore"}
-    REQUIRED_SLOTS = {"wizardFields", "wizardProgress", "wizardStatus"}
 
-    def __init__(self) -> None:
+class SafeHTMLCheck(HTMLParser):
+    ALLOWED_TAGS = {"div", "section", "form", "p", "h2", "h3", "label", "button", "span", "strong", "ul", "li"}
+    ALLOWED_ATTRS = {"class", "id", "type", "data-action", "data-start-section", "data-target"}
+
+    def __init__(self, wizard_mode=True, valid_sections=None, form_tag_id="wizardForm", slots=None, actions=None):
         super().__init__(convert_charrefs=True)
-        self.safe = True
-        self.stack: list[str] = []
-        self.root_seen = False
-        self.root_closed = False
-        self.ids: set[str] = set()
-        self.slots: set[str] = set()
-        self.action_counts: dict[str, int] = {}
-        self.form_count = 0
+        self.wizard_mode = wizard_mode
+        self.secs = set(FORM_SECTIONS) if valid_sections is None else valid_sections
+        self.form_tag_id = form_tag_id
+        self.expected_slots = set(slots) if slots is not None else {"wizardFields", "wizardProgress", "wizardStatus"}
+        self.expected_actions = set(actions) if actions is not None else {"previous", "next", "confirm", "restore"}
+        self.ok, self.stack, self.root_seen, self.ids, self.slots, self.acts, self.forms = True, [], False, set(), set(), {}, 0
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def handle_starttag(self, tag, attrs):
         tag = tag.lower()
-        if tag not in self.ALLOWED_TAGS or self.root_closed:
-            self.safe = False
-            return
-
-        attr_map = {k.lower(): (v or "") for k, v in attrs}
-        if any(k not in self.ALLOWED_ATTRS for k in attr_map):
-            self.safe = False
-        if any("javascript:" in v.lower() or "data:" in v.lower() for v in attr_map.values()):
-            self.safe = False
-
-        el_id = attr_map.get("id")
-        if el_id:
-            if el_id in self.ids:
-                self.safe = False
-            self.ids.add(el_id)
-            if el_id in self.REQUIRED_SLOTS:
-                if "form" not in self.stack:
-                    self.safe = False
-                self.slots.add(el_id)
-
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag not in self.ALLOWED_TAGS or any(k not in self.ALLOWED_ATTRS for k in a) or (self.root_seen and not self.stack):
+            self.ok = False
+        if any("javascript:" in v.lower() or "data:" in v.lower() for v in a.values()):
+            self.ok = False
         if not self.root_seen:
             self.root_seen = True
-            if tag != "div" or attr_map.get("class") != "wizard-box":
-                self.safe = False
-
-        if tag == "form":
-            self.form_count += 1
-            if attr_map.get("id") != "wizardForm":
-                self.safe = False
-            start_sec = attr_map.get("data-start-section")
-            if start_sec and start_sec not in self.VALID_SECTIONS:
-                self.safe = False
-
-        if tag == "button":
-            action = attr_map.get("data-action")
-            if "form" not in self.stack or attr_map.get("type") != "button" or action not in self.REQUIRED_ACTIONS:
-                self.safe = False
-            elif action:
-                self.action_counts[action] = self.action_counts.get(action, 0) + 1
-
+            if tag != "div" or a.get("class") not in {"wizard-box", "auragen-assist-panel"}:
+                self.ok = False
+            elif self.wizard_mode and a.get("class") != "wizard-box":
+                self.ok = False
+        if a.get("id"):
+            if a["id"] in self.ids or (self.wizard_mode and a["id"] in self.expected_slots and "form" not in self.stack):
+                self.ok = False
+            self.ids.add(a["id"])
+            if a["id"] in self.expected_slots:
+                self.slots.add(a["id"])
+        if self.wizard_mode:
+            if tag == "form":
+                self.forms += 1
+                sec = a.get("data-start-section")
+                if a.get("id") != self.form_tag_id or (sec and self.secs and sec not in self.secs):
+                    self.ok = False
+            if tag == "button":
+                act = a.get("data-action")
+                if "form" not in self.stack or a.get("type") != "button" or act not in self.expected_actions:
+                    self.ok = False
+                else:
+                    self.acts[act] = self.acts.get(act, 0) + 1
+        elif tag == "form":
+            self.ok = False
         self.stack.append(tag)
 
-    def handle_endtag(self, tag: str) -> None:
-        tag = tag.lower()
-        if not self.stack or self.stack[-1] != tag:
-            self.safe = False
-            return
-        self.stack.pop()
-        if not self.stack and tag == "div":
-            self.root_closed = True
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack[-1] != tag.lower():
+            self.ok = False
+        else:
+            self.stack.pop()
 
-    def handle_comment(self, data: str) -> None:
-        self.safe = False
-
-    def handle_decl(self, decl: str) -> None:
-        self.safe = False
+    def handle_comment(self, data): self.ok = False
+    def handle_decl(self, decl): self.ok = False
 
 
-def validate_html(markup: str) -> bool:
-    if not markup or len(markup) > 15_000:
+def validate_html(markup, wizard_mode=True, valid_sections=None, form_tag_id="wizardForm", slots=None, actions=None):
+    if not markup or len(markup) > 15000:
         return False
-    parser = HTMLSecurityParser()
+    p = SafeHTMLCheck(wizard_mode=wizard_mode, valid_sections=valid_sections, form_tag_id=form_tag_id, slots=slots, actions=actions)
     try:
-        parser.feed(markup)
-        parser.close()
+        p.feed(markup)
+        p.close()
     except Exception:
         return False
-    return (
-        parser.safe
-        and parser.root_seen
-        and parser.root_closed
-        and not parser.stack
-        and parser.form_count == 1
-        and parser.slots == parser.REQUIRED_SLOTS
-        and parser.action_counts == {a: 1 for a in parser.REQUIRED_ACTIONS}
-    )
+    if not (p.ok and p.root_seen and not p.stack):
+        return False
+    if wizard_mode:
+        return p.forms == 1 and p.slots == p.expected_slots and p.acts == {a: 1 for a in p.expected_actions}
+    return True
 
 
-def _fallback_html() -> str:
-    return (
-        '<div class="wizard-box"><form id="wizardForm">'
-        '<div id="wizardFields"></div><div id="wizardProgress"></div><div id="wizardStatus"></div>'
-        '<div class="wizard-actions">'
-        '<button type="button" class="btn-ghost" data-action="previous">Previous</button>'
-        '<button type="button" class="btn-primary" data-action="next">Next section</button>'
-        '<button type="button" class="btn-success" data-action="confirm">Confirm &amp; Finish</button>'
-        '<button type="button" class="btn-ghost" data-action="restore">Go Back to Full Form</button>'
-        "</div></form></div>"
-    )
+def fallback_html(wizard_mode=True, form_tag_id="wizardForm", slots=None, actions=None):
+    if wizard_mode:
+        form_tag_id = safe_token(form_tag_id, "wizardForm")
+        slots = [safe_token(s, "slot") for s in (slots or ["wizardFields", "wizardProgress", "wizardStatus"])]
+        actions = [safe_token(a, "action") for a in (actions or ["previous", "next", "confirm", "restore"])]
+        btn_classes = {"previous": "btn-ghost", "next": "btn-primary", "confirm": "btn-success", "restore": "btn-ghost"}
+        btn_labels = {"previous": "Previous", "next": "Next section", "confirm": "Confirm &amp; Finish", "restore": "Back to Full Form"}
+        slots_html = "".join(f'<div id="{s}"></div>' for s in slots)
+        btns_html = "".join(f'<button type="button" class="{btn_classes.get(a, "btn-ghost")}" data-action="{a}">{btn_labels.get(a, a.title())}</button>' for a in actions)
+        return f'<div class="wizard-box"><form id="{form_tag_id}">{slots_html}<div class="wizard-actions">{btns_html}</div></form></div>'
+    return '<div class="auragen-assist-panel"><h2>Need a hand?</h2><p>Here is a quick summary of what you can do next.</p><div class="wizard-callout"><strong>Quick Steps</strong><ul class="wizard-checklist"><li>Review the highlighted section</li><li>Use search or filters to jump directly</li></ul></div><div class="wizard-actions"><button type="button" class="btn-ghost" data-action="dismiss">Dismiss</button></div></div>'
 
 
-async def _generate_html(trigger: str, score: int, context: dict[str, Any]) -> tuple[str, str]:
-    raw_key = json.dumps(context, sort_keys=True, separators=(",", ":"))
-    cache_key = hashlib.sha256(f"{trigger}|{raw_key}".encode()).hexdigest()
-    if cache_key in UI_CACHE:
-        return UI_CACHE[cache_key], "CACHE_HIT"
+async def generate_adaptive_ui(trigger, score, context):
+    wizard_mode = context.get("mode") == "wizard" or bool(context.get("formId"))
+    form_tag_id = safe_token(context.get("wizardFormId"), "wizardForm")
+    slots = list(dict.fromkeys(safe_token(s, "slot") for s in context["slots"][:8])) if isinstance(context.get("slots"), list) and context["slots"] else None
+    actions = list(dict.fromkeys(safe_token(a, "action") for a in context["actions"][:8])) if isinstance(context.get("actions"), list) and context["actions"] else None
+    sections = context.get("sections") if isinstance(context.get("sections"), list) else FORM_SECTIONS
 
-    prompt = (
-        f"Trigger: {trigger} (effort score {score}/100).\n"
-        f"Context (no PII): {json.dumps(context, ensure_ascii=False)}\n"
-        "Generate an adapted guided wizard shell tailored to this trigger and context."
-    )
-    raw_html = await ask_gemini(prompt, system_instruction=SYSTEM_PROMPT, timeout=8.0)
-    if raw_html:
-        markup = raw_html.removeprefix("```html").removeprefix("```").removesuffix("```").strip()
-        if validate_html(markup):
-            UI_CACHE[cache_key] = markup
+    key = f"{int(wizard_mode)}|{trigger}|{json.dumps(context, sort_keys=True)}"
+    if key in UI_CACHE:
+        return UI_CACHE[key], "CACHE_HIT"
+
+    sys_prompt = build_wizard_prompt(context.get("title", FORM_TITLE), sections, form_tag_id, slots, actions) if wizard_mode else UNIVERSAL_PROMPT
+    raw = await ask_gemini(f"Trigger: {trigger} (score {score}/100). Context: {json.dumps(context, ensure_ascii=False)}", system=sys_prompt, timeout=8.0)
+    if raw:
+        markup = re.sub(r"^```(?:html)?\s*|\s*```$", "", raw.strip())
+        if validate_html(markup, wizard_mode=wizard_mode, valid_sections=set(sections), form_tag_id=form_tag_id, slots=slots, actions=actions):
+            UI_CACHE[key] = markup
             return markup, "GEMINI_STREAM"
+    return fallback_html(wizard_mode, form_tag_id, slots, actions), "SERVER_SAFE_FALLBACK"
 
-    return _fallback_html(), "SERVER_SAFE_FALLBACK"
+
+generate_wizard_html = generate_adaptive_ui
 
 
-# ==============================================================================
-# 5. AI UNDERWRITING & QUOTE ASSESSMENT
-# ==============================================================================
-async def assess_proposal_with_llm(data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Use Gemini for underwriting risk assessment & pricing (zero PII sent)."""
-    sum_str = str(data.get("sumInsured", "₹10,00,000"))
-    frequency = str(data.get("frequency", "Annual"))
+# --- 5. AI UNDERWRITING & UNIVERSAL SUBMISSION REVIEW ---
+PII_KEYS = {"name", "fullname", "email", "phone", "mobile", "address", "pan", "aadhaar", "ssn", "password", "idnumber", "nomineename", "token"}
 
-    # Send only non-PII underwriting attributes to Gemini
-    risk_profile = {
-        "policyType": data.get("policyType", "Health Insurance"),
-        "sumInsured": sum_str,
-        "tenure": data.get("tenure", "3 Years"),
-        "frequency": frequency,
-        "dob": data.get("dob", ""),
-        "tobacco": data.get("tobacco", "No"),
-        "occupation": data.get("occupation", ""),
-        "income": data.get("income", ""),
-        "medical": data.get("medical", "None"),
-    }
 
+async def assess_proposal_with_llm(data):
+    """Evaluate insurance proposals OR any generic application payload without PII."""
+    if "sumInsured" not in data and "policyType" not in data:
+        safe_data = {k: v for k, v in data.items() if k.lower() not in PII_KEYS}
+        raw = await ask_gemini(
+            "Review this anonymized application/checkout submission. "
+            'Return JSON {"status": "REVIEWED", "category": "2-4 word summary tier", "note": "1 concise professional sentence"}: '
+            + json.dumps(safe_data, ensure_ascii=False),
+            json_mode=True, timeout=8.0,
+        )
+        if raw:
+            try:
+                r = parse_json(raw)
+                return "", {"status": str(r.get("status", "REVIEWED")), "riskTier": str(r.get("category", "Standard")), "underwritingNote": str(r.get("note", "Submission reviewed.")), "assessedBy": "GEMINI_LLM"}
+            except Exception:
+                pass
+        return "", {"status": "REVIEWED", "riskTier": "Standard", "underwritingNote": "Submission verified locally.", "assessedBy": "OFFLINE_FALLBACK"}
+
+    sum_str, freq = str(data.get("sumInsured", "₹10,00,000")), str(data.get("frequency", "Annual"))
+    profile = {k: data.get(k, d) for k, d in (("policyType", "Health Insurance"), ("sumInsured", sum_str), ("tenure", "3 Years"), ("frequency", freq), ("dob", ""), ("tobacco", "No"), ("occupation", ""), ("income", ""), ("medical", "None"))}
     prompt = (
-        "You are an insurance underwriting engine. Assess this anonymized risk profile and calculate the quote in INR.\n"
-        "Pricing formula:\n"
-        "- basePremium = 0.0085 * numeric sumInsured (e.g. ₹10,00,000 -> 8500)\n"
-        "- tobacco loading = +20% of basePremium if tobacco is Occasional/Regular/Yes\n"
-        "- medical loading = +15% of basePremium if medical is non-empty and not 'None'\n"
-        "- annual discount = -8% of basePremium if frequency contains 'Annual'\n"
-        "- net = max(1800, basePremium + tobacco_loading + medical_loading - annual_discount)\n"
-        "- gst18 = round(0.18 * net, 2); totalPayable = round(net + gst18, 2)\n\n"
-        "Return pure JSON with exact keys:\n"
-        '{"riskTier": "Standard Risk" or "Rated Risk", "basePremium": number, "discount": number, '
-        '"gst18": number, "totalPayable": number, "status": "APPROVED_PRELIMINARY", '
-        '"underwritingNote": "1 concise professional sentence explaining the decision"}\n\n'
-        f"Profile: {json.dumps(risk_profile, ensure_ascii=False)}"
+        "Calculate INR insurance quote from this anonymized profile (basePremium=0.0085*sumInsured; +20% tobacco if Occasional/Regular/Yes; +15% medical if not None; -8% if Annual; net=max(1800,...); gst18=0.18*net; totalPayable=net+gst18). "
+        'Return JSON {"riskTier":"Standard Risk"|"Rated Risk","basePremium":num,"discount":num,"gst18":num,"totalPayable":num,"status":"APPROVED_PRELIMINARY","underwritingNote":"1 sentence"}: '
+        + json.dumps(profile)
     )
-
-    raw = await ask_gemini(prompt, json_mode=True, timeout=5.0)
+    raw = await ask_gemini(prompt, json_mode=True, timeout=8.0)
     if raw:
         try:
-            res = _parse_json(raw)
+            r = parse_json(raw)
             return sum_str, {
-                "riskTier": str(res["riskTier"]),
-                "basePremium": round(float(res["basePremium"]), 2),
-                "discount": round(float(res["discount"]), 2),
-                "gst18": round(float(res["gst18"]), 2),
-                "totalPayable": round(float(res["totalPayable"]), 2),
-                "status": str(res.get("status", "APPROVED_PRELIMINARY")),
-                "underwritingNote": str(res.get("underwritingNote", "Preliminary underwriting completed by AuraGen AI.")),
-                "assessedBy": "GEMINI_LLM",
+                "riskTier": str(r["riskTier"]), "basePremium": round(float(r["basePremium"]), 2),
+                "discount": round(float(r["discount"]), 2), "gst18": round(float(r["gst18"]), 2),
+                "totalPayable": round(float(r["totalPayable"]), 2), "status": str(r.get("status", "APPROVED_PRELIMINARY")),
+                "underwritingNote": str(r.get("underwritingNote", "Preliminary underwriting completed.")), "assessedBy": "GEMINI_LLM",
             }
         except Exception:
             pass
 
-    # Deterministic fallback only if Gemini is offline
-    sum_options = [(("50,00,000", "50L"), 5_000_000), (("25,00,000", "25L"), 2_500_000), (("10,00,000", "10L"), 1_000_000), (("5,00,000", "5L"), 500_000)]
-    numeric_sum = next((amt for tokens, amt in sum_options if any(t in sum_str for t in tokens)), 1_000_000)
-    base = numeric_sum * 0.0085
-    tobacco_load = base * 0.20 if any(w in str(data.get("tobacco", "")).lower() for w in ("regular", "occasional", "yes")) else 0.0
-    med = str(data.get("medical", "")).strip().lower()
-    med_load = base * 0.15 if (med and med != "none") else 0.0
-    discount = base * 0.08 if "annual" in frequency.lower() else 0.0
-    net = max(1800, base + tobacco_load + med_load - discount)
+    amt = 5_000_000 if ("50,00,000" in sum_str or "50L" in sum_str) else 2_500_000 if ("25,00,000" in sum_str or "25L" in sum_str) else 500_000 if ("5,00,000" in sum_str or "5L" in sum_str) else 1_000_000
+    base = amt * 0.0085
+    tob = base * 0.20 if any(w in str(data.get("tobacco", "")).lower() for w in ("regular", "occasional", "yes")) else 0.0
+    med = base * 0.15 if (str(data.get("medical", "")).strip().lower() not in ("", "none")) else 0.0
+    disc = base * 0.08 if "annual" in freq.lower() else 0.0
+    net = max(1800, base + tob + med - disc)
     gst = round(net * 0.18, 2)
-    return sum_str, {
-        "riskTier": "Standard Risk" if tobacco_load == 0 and med_load == 0 else "Rated Risk",
-        "basePremium": round(base, 2),
-        "discount": round(discount, 2),
-        "gst18": gst,
-        "totalPayable": round(net + gst, 2),
-        "status": "APPROVED_PRELIMINARY",
-        "underwritingNote": "Preliminary quote calculated via local fallback rules.",
-        "assessedBy": "OFFLINE_FALLBACK",
-    }
+    return sum_str, {"riskTier": "Standard Risk" if tob == 0 and med == 0 else "Rated Risk", "basePremium": round(base, 2), "discount": round(disc, 2), "gst18": gst, "totalPayable": round(net + gst, 2), "status": "APPROVED_PRELIMINARY", "underwritingNote": "Preliminary quote calculated via local fallback rules.", "assessedBy": "OFFLINE_FALLBACK"}
 
 
-# ==============================================================================
-# 6. FASTAPI APP & ROUTES
-# ==============================================================================
-@asynccontextmanager
-async def lifespan(_: FastAPI):
+# --- 6. FASTAPI APP, CORS, ROUTES & WEBSOCKET ---
+app = FastAPI(title="AuraGen — Universal Adaptive UI Engine")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+
+
+@app.on_event("startup")
+async def startup_event():
     asyncio.create_task(warm_field_guides())
-    yield
-
-
-app = FastAPI(title="AuraGen — Self-Healing UI & Underwriting Platform", lifespan=lifespan)
 
 
 @app.get("/")
-async def serve_frontend() -> FileResponse:
-    return FileResponse(BASE_DIR / "index.html")
+async def serve_frontend():
+    index_file = BASE_DIR / "index.html"
+    if index_file.exists():
+        return FileResponse(index_file)
+    return {"status": "ok", "service": "AuraGen Universal Adaptive UI Engine", "ws": "/ws/telemetry", "adapt": "/api/adapt"}
 
 
 @app.get("/health")
-async def health() -> dict[str, Any]:
-    return {
-        "status": "ok",
-        "platform": "AuraGen Enterprise",
-        "keys_loaded": len(get_api_keys()),
-        "fields_discovered": len(FORM_FIELDS),
-        "guides_cached": len(FIELD_GUIDE_CACHE),
-        "model": PRIMARY_MODEL,
-    }
+async def health():
+    return {"status": "ok", "platform": "AuraGen Enterprise", "keys_loaded": len(get_api_keys()), "sections_discovered": FORM_SECTIONS, "fields_discovered": len(FORM_FIELDS), "guides_cached": len(FIELD_GUIDE_CACHE), "model": PRIMARY_MODEL}
 
 
 @app.get("/api/field-guidance")
-async def get_field_guidance_endpoint(name: str, label: str = "") -> dict[str, Any]:
-    t0 = time.perf_counter()
-    guide, source = await _generate_field_guidance(name, label or FORM_FIELDS.get(name, name))
-    latency = round((time.perf_counter() - t0) * 1000, 2)
-    return {"status": "ok", "fieldName": name, "source": source, "latencyMs": latency, **guide}
+async def get_field_guidance_endpoint(name: str, label: str = "", page: str = ""):
+    t0 = time.time()
+    guide, source = await get_field_guidance(name, label or FORM_FIELDS.get(name, name), page_context=page)
+    return {"status": "ok", "fieldName": name, "source": source, "latencyMs": round((time.time() - t0) * 1000, 2), **guide}
 
 
+@app.post("/api/adapt")
+async def adapt_ui_endpoint(request: Request):
+    """REST endpoint for any website or framework (React, Vue, HTML, mobile) without WebSockets."""
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse({"status": "error", "message": "Payload must be a JSON object"}, status_code=400)
+        score = max(0, min(100, int(payload.get("cognitiveScore") if payload.get("cognitiveScore") is not None else 70)))
+    except Exception:
+        return JSONResponse({"status": "error", "message": "Invalid JSON or cognitiveScore"}, status_code=400)
+    trigger = str(payload.get("trigger", "hesitation"))[:40]
+    ctx = payload.get("domContext") if isinstance(payload.get("domContext"), dict) else {}
+    t0 = time.time()
+    markup, source = await generate_adaptive_ui(trigger, score, ctx)
+    return {"status": "ok", "html": markup, "reason": trigger, "latencyMs": round((time.time() - t0) * 1000, 2), "source": source}
+
+
+@app.post("/api/submit")
 @app.post("/api/proposals/submit")
-async def submit_proposal(request: Request) -> JSONResponse:
+async def submit_proposal(request: Request):
     try:
         data = await request.json()
+        if not isinstance(data, dict):
+            return JSONResponse({"status": "error", "message": "Payload must be a JSON object"}, status_code=400)
     except Exception:
         return JSONResponse({"status": "error", "message": "Invalid JSON"}, status_code=400)
 
     sum_str, underwriting = await assess_proposal_with_llm(data)
-    record = {
-        "applicationId": f"AURA-{datetime.now().year}-{uuid.uuid4().hex[:6].upper()}",
-        "submittedAt": datetime.now().isoformat(),
-        "applicant": {
-            "fullName": data.get("fullName", "Applicant"),
-            "email": data.get("email", ""),
-            "phone": data.get("phone", ""),
-            "dob": data.get("dob", ""),
-            "cityState": data.get("cityState", ""),
-            "idType": data.get("idType", ""),
-            "idNumber": data.get("idNumber", ""),
-            "nomineeName": data.get("nomineeName", ""),
-            "nomineeRelation": data.get("nomineeRelation", ""),
-        },
-        "coverage": {
-            "policyType": data.get("policyType", "Health Insurance"),
-            "sumInsured": sum_str,
-            "tenure": data.get("tenure", "3 Years"),
-            "frequency": str(data.get("frequency", "Annual")),
-        },
-        "underwriting": underwriting,
-    }
+    if "sumInsured" in data or "policyType" in data:
+        record = {
+            "applicationId": f"AURA-{datetime.now().year}-{uuid.uuid4().hex[:6].upper()}",
+            "submittedAt": datetime.now().isoformat(),
+            "applicant": {k: data.get(k, "") for k in ("fullName", "email", "phone", "dob", "cityState", "idType", "idNumber", "nomineeName", "nomineeRelation")},
+            "coverage": {"policyType": data.get("policyType", "Health Insurance"), "sumInsured": sum_str, "tenure": data.get("tenure", "3 Years"), "frequency": str(data.get("frequency", "Annual"))},
+            "underwriting": underwriting,
+        }
+        record["applicant"]["fullName"] = record["applicant"]["fullName"] or "Applicant"
+    else:
+        record = {"applicationId": f"AURA-{datetime.now().year}-{uuid.uuid4().hex[:6].upper()}", "submittedAt": datetime.now().isoformat(), "data": data, "review": underwriting}
 
-    async with db_lock:
+    async with DATA_LOCK:
         db_file = DATA_DIR / "applications.json"
         try:
             existing = json.loads(db_file.read_text(encoding="utf-8")) if db_file.exists() else []
+            if not isinstance(existing, list):
+                existing = []
         except Exception:
             existing = []
         existing.append(record)
         db_file.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
-
     return JSONResponse({"status": "success", "record": record})
 
 
-# ==============================================================================
-# 7. WEBSOCKET (REAL-TIME FRICTION & AI FIELD GUIDANCE)
-# ==============================================================================
-FRICTION_TRIGGERS = {"hesitation", "rage_click", "rapid_submit", "erratic_cursor"}
+TRIGGERS = {"hesitation", "rage_click", "rapid_submit", "erratic_cursor"}
 
 
 @app.websocket("/ws/telemetry")
-async def telemetry_ws(ws: WebSocket) -> None:
+async def telemetry_ws(ws: WebSocket):
     await ws.accept()
     try:
         while True:
             try:
-                payload: Any = json.loads(await ws.receive_text())
+                payload = json.loads(await ws.receive_text())
                 if not isinstance(payload, dict):
                     continue
-
                 if payload.get("type") == "PING":
                     await ws.send_json({"type": "PONG"})
                     continue
-
+                if payload.get("type") == "REGISTER_CONTEXT":
+                    fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else {}
+                    title = str(payload.get("title", "Web App"))[:60]
+                    page_ctx = str(payload.get("page") or payload.get("title") or "")[:40]
+                    asyncio.create_task(warm_field_guides(fields, title, page_context=page_ctx))
+                    await ws.send_json({"type": "CONTEXT_REGISTERED", "count": len(fields)})
+                    continue
                 if payload.get("type") == "FIELD_GUIDANCE_REQUEST":
-                    field_name = str(payload.get("fieldName", "")).strip()
-                    field_label = str(payload.get("fieldLabel", FORM_FIELDS.get(field_name, field_name))).strip()
-                    t0 = time.perf_counter()
-                    guide, source = await _generate_field_guidance(field_name, field_label)
-                    latency = round((time.perf_counter() - t0) * 1000, 2)
-                    await ws.send_json({
-                        "type": "FIELD_GUIDANCE_RESPONSE",
-                        "fieldName": field_name,
-                        "latencyMs": latency,
-                        "source": source,
-                        **guide,
-                    })
+                    name = str(payload.get("fieldName", "")).strip()
+                    label = str(payload.get("fieldLabel", FORM_FIELDS.get(name, name))).strip()
+                    page = str(payload.get("page", "")).strip()
+                    t0 = time.time()
+                    guide, source = await get_field_guidance(name, label, page_context=page)
+                    await ws.send_json({"type": "FIELD_GUIDANCE_RESPONSE", "fieldName": name, "latencyMs": round((time.time() - t0) * 1000, 2), "source": source, **guide})
                     continue
 
-                events = payload.get("events", [])
-                trigger = next(
-                    (e.get("type") for e in events if isinstance(e, dict) and e.get("type") in FRICTION_TRIGGERS),
-                    None,
-                )
+                events = payload.get("events") if isinstance(payload.get("events"), list) else []
+                trigger = next((e.get("type") for e in events if isinstance(e, dict) and (e.get("type") in TRIGGERS or payload.get("universal"))), None)
                 if not trigger:
                     continue
-
-                score = max(0, min(100, int(payload.get("cognitiveScore", 0))))
-                raw_ctx = payload.get("domContext")
-                safe_ctx: dict[str, Any] = {"formId": FORM_ID}
-                if isinstance(raw_ctx, dict):
-                    if isinstance(raw_ctx.get("activeSection"), str):
-                        safe_ctx["activeSection"] = raw_ctx["activeSection"][:30]
-                    if isinstance(raw_ctx.get("activeField"), str):
-                        safe_ctx["activeField"] = raw_ctx["activeField"][:60]
-                    if isinstance(raw_ctx.get("incompleteSections"), list):
-                        safe_ctx["incompleteSections"] = [str(s)[:30] for s in raw_ctx["incompleteSections"][:5]]
-                t0 = time.perf_counter()
-                markup, source = await _generate_html(trigger, score, safe_ctx)
-                await ws.send_json({
-                    "type": "RENDER_UI",
-                    "html": markup,
-                    "reason": trigger,
-                    "latencyMs": round((time.perf_counter() - t0) * 1000, 2),
-                    "source": source,
-                })
-
-            except json.JSONDecodeError:
-                await ws.send_json({"type": "ERROR", "message": "Invalid JSON"})
-            except ValueError as exc:
-                await ws.send_json({"type": "ERROR", "message": str(exc)})
+                raw_score = payload.get("cognitiveScore")
+                score = max(0, min(100, int(raw_score if raw_score is not None else 0)))
+                ctx = payload.get("domContext") if isinstance(payload.get("domContext"), dict) else {}
+                safe_ctx = {
+                    k: v for k, v in {
+                        "formId": str(ctx.get("formId", ""))[:40] or None,
+                        "wizardFormId": str(ctx.get("wizardFormId", ""))[:40] or None,
+                        "mode": str(ctx.get("mode", ""))[:20] or None,
+                        "pageType": str(ctx.get("pageType", ""))[:40] or None,
+                        "title": str(ctx.get("title", ""))[:60] or None,
+                        "activeSection": str(ctx.get("activeSection", ""))[:40] or None,
+                        "activeField": str(ctx.get("activeField", ""))[:60] or None,
+                        "sections": [str(s)[:30] for s in ctx["sections"][:8]] if isinstance(ctx.get("sections"), list) else None,
+                        "slots": [str(s)[:30] for s in ctx["slots"][:8]] if isinstance(ctx.get("slots"), list) else None,
+                        "actions": [str(s)[:20] for s in ctx["actions"][:8]] if isinstance(ctx.get("actions"), list) else None,
+                        "incompleteSections": [str(s)[:30] for s in ctx["incompleteSections"][:8]] if isinstance(ctx.get("incompleteSections"), list) else None,
+                    }.items() if v is not None
+                }
+                t0 = time.time()
+                markup, source = await generate_adaptive_ui(trigger, score, safe_ctx)
+                await ws.send_json({"type": "RENDER_UI", "html": markup, "reason": trigger, "latencyMs": round((time.time() - t0) * 1000, 2), "source": source})
+            except (json.JSONDecodeError, ValueError, TypeError) as err:
+                await ws.send_json({"type": "ERROR", "message": str(err)})
     except WebSocketDisconnect:
         pass

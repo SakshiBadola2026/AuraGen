@@ -43,12 +43,13 @@ Use the host's native Python runtime (Python 3.12 or newer):
 
 ## Test the app
 
-1. **Dropdown & field guidance:** Click or change any field or dropdown (e.g., **Insurance Type**) to view live Gemini AI guidance in the **Field Guidance** panel and inline card.
-2. **Three-second hesitation:** Choose **Simulate Confusion (3s Pause)** and wait three seconds, or interact with a form field and then pause.
-3. **Form friction:** Choose **Simulate Friction (>3 Clicks)**, or click/edit/change controls in the full proposal more than three times.
-4. **Rapid submit:** Click **Submit Proposal & Get Quote** three times within two seconds.
-5. **Edit and restore:** Trigger the wizard, edit fields across its five sections, then choose **Go Back to Full Form** (or **Back to Full Form**). Edits are copied back in the browser.
-6. **Confirm & AI Underwriting:** Complete required fields and consent, then choose **Confirm & Finish** (in the wizard) or **Submit Proposal & Get Quote** (in the full form).
-7. **Offline fallback:** Stop the server and use a simulation button. The browser renders the guided flow without a WebSocket.
-8. **Reset:** Choose **Reset** to return to the standard portal and clear telemetry.
+1. **Dropdown & field guidance:** Click or change any field or dropdown (e.g., **Insurance Type**) to view live Gemini AI guidance in the **Field Assistance** panel and inline card.
+2. **Three-second hesitation:** Interact with any field and pause for three seconds.
+3. **Form friction:** Click/edit/change controls in the full proposal more than three times.
+4. **Rapid submit:** Click **Submit** three times within two seconds.
+5. **Edit and restore:** Trigger the guided steps, edit fields across the five sections, then choose **Back to Full Form**. Edits are copied back in the browser.
+6. **Confirm & AI Underwriting:** Complete required fields and consent, then choose **Confirm & Finish** (in guided steps) or **Submit** (in the full form).
+7. **Offline fallback:** Stop the server and trigger friction. The browser renders the guided flow without a WebSocket.
+8. **Reset:** Reload or return to the full form to clear metrics.
 9. **Health check:** Run `Invoke-RestMethod http://127.0.0.1:8765/health`.
+10. **Universal API:** Other web apps (React, Vue, e-commerce, SaaS) can call `POST /api/adapt`, `POST /api/submit`, or `WS /ws/telemetry` with custom IDs and page context.
