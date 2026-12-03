@@ -1124,12 +1124,13 @@
     let moves = 0, interactions = 0, score = 0;
     let lastActivityTime = Date.now();
     let hasInteracted = false, isSimplified = false, isTransitioning = false, hesitationTriggered = false;
+    let demoPauseArmed = false, rapidClickTimes = [], sameControlClicks = { field: null, count: 0, lastAt: 0 };
     let currentStep = 0, submitTimes = [], ws = null, pendingTimer = null;
     let lastMousePos = null, lastMouseTime = null, lastMoveDelta = null, cursorVelocity = 0, clickErrors = 0;
     let fieldSwitches = 0, lastFocusedField = null, erraticBurstTimes = [];
     let pendingWizardMarkup = null, pendingWizardReason = "", pendingWizardSource = "", pendingWizardLatency = null, pendingWizardAstVerified = true;
     let isWaitingUserAcceptance = false, snoozeUntil = 0, lastSubmittedRecord = null;
-    let currentActiveFieldName = null, isSubmitting = false;
+    let currentActiveFieldName = null, isSubmitting = false, wsWasLost = false;
 
     const STEP_CONVO_PROMPTS = {
       policy: "Step 1 of 5 — Let's start with your coverage plan, sum insured, and billing cycle.",
@@ -1286,10 +1287,20 @@
       }
     }
 
+    function getReadableLabel(control, fallbackName) {
+      if (control && control.type === "checkbox") return "Declaration Consent";
+      const scope = control?.closest?.(".wizard-section") || formArea;
+      const lbl = control?.id ? scope.querySelector(`label[for="${control.id}"]`) : null;
+      return lbl ? lbl.textContent.replace("*", "").trim() : (fallbackName || control?.name || control?.id || "Field");
+    }
+
     function log(message) {
+      const box = $("logBox");
+      if (!box) return;
       const line = document.createElement("div");
       line.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
-      $("logBox").prepend(line);
+      box.prepend(line);
+      while (box.children.length > 80) box.lastElementChild.remove();
     }
 
     function setScore(value) {
@@ -1382,19 +1393,25 @@
           const label = Array.from(step.querySelectorAll("label")).find(item => item.htmlFor === originalId);
           if (label) label.htmlFor = newId;
 
-          const onActivate = () => {
-            const fieldLabel = label ? label.textContent.replace("*", "").trim() : name;
-            activateFieldCopilot(control, name, fieldLabel);
-          };
+          const fieldLabel = label ? label.textContent.replace("*", "").trim() : name;
+          const onActivate = () => activateFieldCopilot(control, name, fieldLabel);
           control.addEventListener("focus", onActivate);
           control.addEventListener("click", onActivate);
-          if (control.tagName === "SELECT") control.addEventListener("change", onActivate);
+          if (control.tagName === "SELECT") {
+            control.addEventListener("change", () => {
+              onActivate();
+              log(`Guided Step ${index + 1}: Selected ${fieldLabel}.`);
+            });
+          } else if (control.type !== "checkbox") {
+            control.addEventListener("change", () => log(`Guided Step ${index + 1}: Updated ${fieldLabel}.`));
+          }
         }
         const consentControl = step.querySelector('input[type="checkbox"]');
         if (consentControl) {
           const onConsent = () => activateFieldCopilot(consentControl, "agree", "Declaration Consent");
           consentControl.addEventListener("focus", onConsent);
           consentControl.addEventListener("click", onConsent);
+          consentControl.addEventListener("change", () => log(`Guided Step ${index + 1}: ${consentControl.checked ? "Checked" : "Unchecked"} Declaration Consent.`));
         }
         host.append(step);
         return step;
@@ -1554,7 +1571,8 @@
 
     function resetMetrics() {
       moves = 0; interactions = 0; submitTimes = [];
-      hasInteracted = false; hesitationTriggered = false;
+      hasInteracted = false; hesitationTriggered = false; demoPauseArmed = false;
+      rapidClickTimes = []; sameControlClicks = { field: null, count: 0, lastAt: 0 };
       lastActivityTime = Date.now(); lastMousePos = null; lastMouseTime = null; lastMoveDelta = null;
       cursorVelocity = 0; clickErrors = 0; fieldSwitches = 0; lastFocusedField = null; erraticBurstTimes = [];
       pendingWizardMarkup = null; pendingWizardLatency = null; pendingWizardAstVerified = true;
@@ -1569,12 +1587,13 @@
     function updateCognitiveScore() {
       const idleSeconds = Math.floor((Date.now() - lastActivityTime) / 1000);
       const velocityFactor = cursorVelocity > 1400 ? 22 : Math.min(18, Math.floor(cursorVelocity / 110));
+      const idleFactor = hasInteracted && idleSeconds >= 5 ? Math.min(30, (idleSeconds - 4) * 5) : 0;
       const frictionLoad =
-        (interactions * 11) +
-        (clickErrors * 12) +
-        (fieldSwitches * 4) +
-        (erraticBurstTimes.length * 10) +
-        (hasInteracted ? Math.min(24, idleSeconds * 8) : 0) +
+        Math.min(28, interactions * 3) +
+        (clickErrors * 14) +
+        Math.min(20, fieldSwitches * 3) +
+        (erraticBurstTimes.length * 12) +
+        idleFactor +
         velocityFactor;
       setScore(Math.max(score, frictionLoad));
     }
@@ -1587,11 +1606,11 @@
       const allControls = Array.from(formArea.querySelectorAll("input,select"));
       const completedFieldCount = allControls.filter(c => c.type === "checkbox" ? c.checked : String(c.value || "").trim() !== "").length;
       const missingFields = allControls
-        .filter(c => !c.checkValidity())
+        .filter(c => c.validity && !c.validity.valid)
         .slice(0, 10)
         .map(c => c.name || c.id);
       const incompleteSections = sections
-        .filter(sec => Array.from(sec.querySelectorAll("input,select")).some(c => !c.checkValidity()))
+        .filter(sec => Array.from(sec.querySelectorAll("input,select")).some(c => c.validity && !c.validity.valid))
         .map(sec => sec.dataset.section);
       const activeLabelEl = activeEl?.id ? formArea.querySelector(`label[for="${activeEl.id}"]`) : null;
       return {
@@ -1618,6 +1637,16 @@
       const usePopup = $("chkUsePopup") ? $("chkUsePopup").checked : true;
       const wsOpen = ws && ws.readyState === WebSocket.OPEN;
       pendingWizardMarkup = null;
+      if (usePopup) {
+        isWaitingUserAcceptance = true;
+        pendingWizardReason = reason;
+        $("assistReason").textContent = reason;
+        $("assistScore").textContent = `${score} / 100`;
+        $("assistModal").hidden = false;
+      } else {
+        isTransitioning = true;
+      }
+      log(`Friction detected: ${reason}.`);
       if (wsOpen) {
         try {
           ws.send(JSON.stringify({ events: [{ type }], cognitiveScore: score, domContext: getNonPiiContext() }));
@@ -1627,22 +1656,18 @@
         }
       }
 
-      if (usePopup) {
-        isWaitingUserAcceptance = true;
-        pendingWizardReason = reason;
-        $("assistReason").textContent = reason;
-        $("assistScore").textContent = `${score} / 100`;
-        $("assistModal").hidden = false;
-      } else if (!wsOpen) {
-        renderSimplified(createBackupShell(), reason, "CLIENT_SAFE_FALLBACK");
-      } else {
-        isTransitioning = true;
-        pendingTimer = setTimeout(() => {
-          if (isTransitioning) {
-            isTransitioning = false;
-            renderSimplified(createBackupShell(), reason, "CLIENT_SAFE_FALLBACK", null, true);
-          }
-        }, 2500);
+      if (!usePopup) {
+        if (!wsOpen) {
+          isTransitioning = false;
+          renderSimplified(createBackupShell(), reason, "CLIENT_SAFE_FALLBACK");
+        } else {
+          pendingTimer = setTimeout(() => {
+            if (isTransitioning) {
+              isTransitioning = false;
+              renderSimplified(createBackupShell(), reason, "CLIENT_SAFE_FALLBACK", null, true);
+            }
+          }, 2500);
+        }
       }
     }
 
@@ -1655,10 +1680,6 @@
       $("mClicks").textContent = String(interactions);
       updateCognitiveScore();
       log(`${description} (${interactions} interaction${interactions === 1 ? "" : "s"}).`);
-      if (interactions > 3) {
-        setScore(85);
-        triggerFriction("rage_click", `Repeated form interactions (${interactions})`);
-      }
     }
 
     async function submitProposalData() {
@@ -1722,13 +1743,15 @@
 
     $("btnDownloadReceipt").addEventListener("click", () => {
       if (!lastSubmittedRecord) return;
+      const filename = `${lastSubmittedRecord.applicationId}-Receipt.json`;
       const blob = new Blob([JSON.stringify(lastSubmittedRecord, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${lastSubmittedRecord.applicationId}-Receipt.json`;
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
+      log(`Downloaded summary (${filename}).`);
     });
     $("btnCloseConfirm").addEventListener("click", () => { $("confirmModal").hidden = true; });
     $("confirmModal").addEventListener("click", e => { if (e.target === $("confirmModal")) $("confirmModal").hidden = true; });
@@ -1737,6 +1760,9 @@
         $("assistModal").hidden = true;
         isWaitingUserAcceptance = false;
         isTransitioning = false;
+        snoozeUntil = Date.now() + 30000;
+        resetMetrics();
+        log("Dismissed guided prompt.");
       }
     });
 
@@ -1777,7 +1803,10 @@
           if (!wasConnectedOnce) {
             log("Assistant connected.");
             wasConnectedOnce = true;
+          } else if (wsWasLost) {
+            log("Assistant reconnected.");
           }
+          wsWasLost = false;
           if (wsHeartbeat) clearInterval(wsHeartbeat);
           wsHeartbeat = setInterval(() => {
             if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1796,14 +1825,14 @@
             const guide = response.guide || response.what;
             const example = response.example || response.how;
             clientFieldCache.set(response.fieldName, { guide, example });
+            const activeEl = document.getElementById(`copilot-${response.fieldName}`);
+            const sidebarEl = $("sidebarFieldGuide");
+            const label = activeEl ? activeEl.dataset.label : (sidebarEl?.dataset.label || response.fieldName);
             if (currentActiveFieldName === response.fieldName) {
-              const activeEl = document.getElementById(`copilot-${response.fieldName}`);
-              const sidebarEl = $("sidebarFieldGuide");
-              const label = activeEl ? activeEl.dataset.label : (sidebarEl?.dataset.label || response.fieldName);
               if (activeEl) renderCopilotContent(activeEl, label, guide, example);
               else syncSidebarGuide(label, guide, example);
             }
-            log(`Loaded guidance for ${response.fieldName}.`);
+            log(`Loaded guidance for ${label}.`);
             return;
           }
           if (response.type === "RENDER_UI_CHUNK") {
@@ -1848,6 +1877,10 @@
           if (wsHeartbeat) { clearInterval(wsHeartbeat); wsHeartbeat = null; }
           $("wsBadge").textContent = "Offline Mode";
           $("wsBadge").className = "pill ws-off";
+          if (!wsWasLost) {
+            wsWasLost = true;
+            log("Connection lost — switched to Offline Mode.");
+          }
           wsReconnectTimer = setTimeout(connectWebSocket, 3000);
         };
       } catch {
@@ -1907,12 +1940,31 @@
     });
 
     formArea.addEventListener("click", event => {
+      if (isSimplified || isTransitioning) return;
+      const now = Date.now();
       const control = event.target.closest("input,select,button");
       if (control) {
-        if (control.tagName !== "BUTTON") recordFormInteraction(`Focused ${control.name || control.id}`);
+        if (control.tagName === "BUTTON") return;
+        const fname = control.name || control.id;
+        rapidClickTimes = rapidClickTimes.filter(t => now - t < 2500);
+        rapidClickTimes.push(now);
+        if (sameControlClicks.field === fname && (now - sameControlClicks.lastAt) < 3000) {
+          sameControlClicks.count++;
+        } else {
+          sameControlClicks = { field: fname, count: 1, lastAt: now };
+        }
+        sameControlClicks.lastAt = now;
+        hasInteracted = true;
+        lastActivityTime = now;
+        hesitationTriggered = false;
+        if (rapidClickTimes.length >= 4 || sameControlClicks.count >= 4) {
+          setScore(Math.max(score, 85));
+          triggerFriction("rage_click", "Repeated rapid clicks detected");
+        }
       } else {
         clickErrors++;
         updateCognitiveScore();
+        log(`Missed target click (${clickErrors} misclick${clickErrors === 1 ? "" : "s"}).`);
         if (clickErrors >= 4) {
           setScore(80);
           triggerFriction("rage_click", `Repeated misclicks (${clickErrors})`);
@@ -1920,10 +1972,12 @@
       }
     });
 
-    formArea.addEventListener("invalid", () => {
+    formArea.addEventListener("invalid", event => {
       if (isSimplified || isTransitioning) return;
       clickErrors++;
       updateCognitiveScore();
+      const label = getReadableLabel(event.target, event.target?.name);
+      log(`Validation required: ${label}.`);
       if (clickErrors >= 3) {
         setScore(Math.max(score, 82));
         triggerFriction("rage_click", `Repeated validation errors (${clickErrors})`);
@@ -1932,9 +1986,13 @@
 
     formArea.addEventListener("input", event => {
       const control = event.target.closest("input");
-      if (control && !editedFields.has(control)) {
+      if (!control) return;
+      hasInteracted = true;
+      lastActivityTime = Date.now();
+      hesitationTriggered = false;
+      if (!editedFields.has(control)) {
         editedFields.add(control);
-        recordFormInteraction(`Edited ${control.name}`);
+        recordFormInteraction(`Edited ${getReadableLabel(control, control.name)}`);
       }
     });
     formArea.addEventListener("focusin", event => {
@@ -1943,7 +2001,11 @@
       const control = event.target.closest("input,select");
       if (control) {
         const fname = control.name || control.id;
-        if (lastFocusedField && lastFocusedField !== fname) fieldSwitches++;
+        const label = getReadableLabel(control, fname);
+        if (lastFocusedField !== fname) {
+          if (lastFocusedField) fieldSwitches++;
+          recordFormInteraction(`Focused ${label}`);
+        }
         lastFocusedField = fname;
         showFieldCopilotFromControl(control);
         const secName = control.closest(".form-section")?.dataset.section;
@@ -1953,10 +2015,18 @@
       }
     });
     formArea.addEventListener("change", event => {
-      const control = event.target.closest("select");
+      const control = event.target.closest("select,input[type='checkbox'],input[type='date']");
       if (control) {
-        recordFormInteraction(`Selected ${control.name}`);
-        showFieldCopilotFromControl(control);
+        const label = getReadableLabel(control, control.name);
+        if (control.tagName === "SELECT") {
+          recordFormInteraction(`Selected ${label}`);
+          showFieldCopilotFromControl(control);
+        } else if (control.type === "checkbox") {
+          recordFormInteraction(`${control.checked ? "Checked" : "Unchecked"} ${label}`);
+        } else {
+          lastActivityTime = Date.now();
+          hesitationTriggered = false;
+        }
       }
     });
     formArea.addEventListener("keydown", () => {
@@ -1984,16 +2054,20 @@
       if (!button || !isSimplified || isTransitioning) return;
       const root = $("simplifiedView").firstElementChild;
       if (button.dataset.action === "restore") restoreFullForm();
-      else if (button.dataset.action === "previous") showStep(root, currentStep - 1);
-      else if (button.dataset.action === "next") {
+      else if (button.dataset.action === "previous") {
+        showStep(root, currentStep - 1);
+        log(`Guided Steps: Moved back to Section ${currentStep + 1} of ${root._wizardSteps.length}.`);
+      } else if (button.dataset.action === "next") {
         const invalid = firstInvalidControl(root._wizardSteps[currentStep]);
         if (invalid) {
           invalid.reportValidity();
           setWizardStatus("Complete the required fields in this section to continue.");
+          log(`Guided Step ${currentStep + 1}: Missing required field (${getReadableLabel(invalid, invalid.name)}).`);
           return;
         }
         setWizardStatus("");
         showStep(root, currentStep + 1);
+        log(`Guided Steps: Advanced to Section ${currentStep + 1} of ${root._wizardSteps.length}.`);
       } else if (button.dataset.action === "confirm") confirmWizard(root);
     });
 
@@ -2047,6 +2121,7 @@
       if (isSimplified || isTransitioning) return;
       hasInteracted = true;
       hesitationTriggered = false;
+      demoPauseArmed = true;
       lastActivityTime = Date.now();
       log("Pause simulation armed (3 seconds).");
     });
@@ -2107,10 +2182,12 @@
       if (isSimplified || isTransitioning) return;
       const idleSeconds = Math.floor((Date.now() - lastActivityTime) / 1000);
       $("mIdle").textContent = `${idleSeconds} sec`;
-      if (hasInteracted && idleSeconds >= 3 && !hesitationTriggered) {
+      const pauseLimit = demoPauseArmed ? 3 : 10;
+      if (hasInteracted && idleSeconds >= pauseLimit && !hesitationTriggered) {
         hesitationTriggered = true;
+        demoPauseArmed = false;
         setScore(Math.max(score, 70));
-        triggerFriction("hesitation", "3-second pause during entry");
+        triggerFriction("hesitation", `${pauseLimit}-second pause during entry`);
       }
     }, 250);
 
