@@ -14,7 +14,7 @@ When the server is running, open <http://127.0.0.1:8765/> in a browser. Keep the
 
 ## Gemini configuration
 
-The app uses Gemini (`gemini-3.5-flash-lite`) to auto-generate field guidance at startup, render the guided wizard layout, and perform preliminary anonymized underwriting assessment. To enable Gemini locally, copy `env.example` to `env.env` and add your API key(s):
+The app uses Gemini (`gemini-3.5-flash-lite`) to auto-generate field guidance from static HTML labels at startup and render the guided wizard shell layout. To enable Gemini locally, copy `env.example` to `env.env` and add your API key(s):
 
 ```text
 GEMINI_API_KEYS=your_key_1,your_key_2
@@ -25,21 +25,21 @@ GOOGLE_API_KEY=your_primary_key
 
 ## What the demo does
 
-- Auto-discovers all form fields and labels directly from `index.html` at startup and pre-generates Gemini tips/examples.
-- Shows live Gemini guidance for every input and dropdown in both the standard form and wizard (pinned in the **Gemini Field Copilot** sidebar as well as inline above open dropdowns).
-- Tracks form interaction and hesitation in the browser.
-- Switches to the wizard after a supported friction event, such as a three-second pause after interaction, more than three form interactions, or rapid repeated submission.
+- Auto-discovers all 26 form controls (25 proposal fields plus consent declaration) and labels directly from `index.html` at startup and pre-generates Gemini tips/examples.
+- Shows live Gemini guidance for every input and dropdown in both the standard form and wizard (pinned in the **Field Assistance** sidebar as well as inline beneath active text inputs).
+- Tracks form interaction and hesitation in the browser while respecting slow typers (idle timer resets on every `input`, `change`, `keydown`, and `focusin`).
+- Switches to the wizard after a supported friction event, such as a 10-second idle pause after interaction (3 seconds in Demo mode), 4+ rapid clicks within 2.5 seconds, 4+ misclicks, erratic cursor movement, or rapid repeated submission.
 - Copies edits between the full form and wizard locally in the browser.
-- Runs anonymized Gemini underwriting on submission and shows a downloadable demo receipt (`data/applications.json` locally; nothing is sent to an insurer).
+- Runs deterministic local underwriting (`LOCAL_ENGINE`) on submission with zero user data sent to AI, saves records in SQLite (`data/auragen.db`, `applications` table), and shows a downloadable demo receipt (nothing is sent to an insurer).
 
-The browser sends friction metadata, not entered form values, over WebSockets. Gemini receives the auto-discovered field schema and trigger metadata for wizard/guide generation, and only anonymized risk attributes (never PII) on proposal submission.
+The browser sends only sanitized structural friction metadata—never entered form values—over WebSockets. Gemini receives only static field labels and structural trigger metadata for tooltip/wizard generation, and receives zero submission or risk-profile data.
 
 ## Backend endpoints
 
 - `GET /` serves the web application.
 - `GET /health` reports server status, loaded keys, discovered fields, and cached Gemini guides.
 - `GET /api/field-guidance` returns Gemini-generated guidance for a field name and label.
-- `POST /api/proposals/submit` runs anonymized AI underwriting and returns the preliminary quote receipt.
+- `POST /api/proposals/submit` (and `/api/submit`) validates entries, runs local underwriting (`LOCAL_ENGINE`), persists to SQLite (`data/auragen.db`), and returns the preliminary quote receipt.
 - `WS /ws/telemetry` receives friction events / field guidance requests and returns a generated or fallback response.
 
 ## Project files
