@@ -982,7 +982,7 @@
                 <h3 data-step="04"><span class="section-index" aria-hidden="true">04</span>Contact &amp; Address</h3>
                 <div class="form-grid">
                   <div class="field">
-                    <label for="email">Primary Email Address <span class="required-mark">*</span></label>
+                    <label for="email">Email Address <span class="required-mark">*</span></label>
                     <input id="email" name="email" data-field="email" type="email" placeholder="name@example.com" autocomplete="email" required>
                   </div>
                   <div class="field">
@@ -1259,7 +1259,6 @@
       const applyFallback = () => {
         if (!clientFieldCache.has(fieldName) && currentActiveFieldName === fieldName) {
           const fallback = { guide: `Provide accurate details for ${fieldLabel}.`, example: "Standard entry" };
-          clientFieldCache.set(fieldName, fallback);
           if (copilot) renderCopilotContent(copilot, fieldLabel, fallback.guide, fallback.example);
           else syncSidebarGuide(fieldLabel, fallback.guide, fallback.example);
         }
@@ -1275,7 +1274,9 @@
             if (data.status === "ok") {
               const guide = data.guide || data.what;
               const example = data.example || data.how;
-              clientFieldCache.set(fieldName, { guide, example });
+              if (data.source && data.source !== "OFFLINE_FALLBACK") {
+                clientFieldCache.set(fieldName, { guide, example });
+              }
               if (currentActiveFieldName === fieldName) {
                 if (copilot) renderCopilotContent(copilot, fieldLabel, guide, example);
                 else syncSidebarGuide(fieldLabel, guide, example);
@@ -1824,7 +1825,9 @@
           if (response.type === "FIELD_GUIDANCE_RESPONSE") {
             const guide = response.guide || response.what;
             const example = response.example || response.how;
-            clientFieldCache.set(response.fieldName, { guide, example });
+            if (response.source && response.source !== "OFFLINE_FALLBACK") {
+              clientFieldCache.set(response.fieldName, { guide, example });
+            }
             const activeEl = document.getElementById(`copilot-${response.fieldName}`);
             const sidebarEl = $("sidebarFieldGuide");
             const label = activeEl ? activeEl.dataset.label : (sidebarEl?.dataset.label || response.fieldName);
