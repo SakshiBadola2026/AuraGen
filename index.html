@@ -416,8 +416,10 @@
       outline: 0;
       transition: background .15s, border-color .15s, box-shadow .15s;
     }
-    input:hover, select:hover { border-color: #cbd5e1; background: #ffffff; }
+    input:hover, select:hover { border-color: #cbd5e1; background-color: #ffffff; }
     select {
+      -webkit-appearance: none;
+      -moz-appearance: none;
       appearance: none;
       padding-right: 34px;
       cursor: pointer;
@@ -426,7 +428,7 @@
       background-position: right 10px center;
     }
     input:focus, select:focus {
-      background: #ffffff;
+      background-color: #ffffff;
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(79, 70, 229, .15);
     }
@@ -441,7 +443,7 @@
       background: var(--surface-muted);
       border: 1px solid var(--border);
     }
-    .consent-row input { width: 16px; height: 16px; margin-top: 2px; cursor: pointer; accent-color: var(--accent); }
+    .consent-row input { width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; cursor: pointer; accent-color: var(--accent); }
     .consent-row label { font-size: 12.5px; line-height: 1.45; cursor: pointer; color: var(--ink-2); }
 
     .form-footer {
@@ -598,6 +600,52 @@
     .wizard-progress { margin: 0 0 14px; color: var(--accent); font-size: 12px; font-weight: 700; }
     .wizard-progress-track { height: 6px; margin-top: 7px; border-radius: 99px; background: #e2e8f0; overflow: hidden; }
     .wizard-progress-fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--emerald)); transition: width .25s ease; }
+    .wizard-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+    }
+    .wizard-meta-badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .provenance-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .provenance-gemini { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; }
+    .provenance-fallback { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+    .ast-badge {
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid var(--emerald-border);
+    }
+    .wizard-convo-prompt {
+      margin: 0 0 14px;
+      padding: 12px 15px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #f5f3ff 0%, #ecfdf5 100%);
+      border: 1px solid #ddd6fe;
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 500;
+      animation: slideDown .2s ease-out;
+    }
+    .wizard-convo-prompt strong { color: var(--accent); font-weight: 700; }
     .wizard-status { min-height: 18px; margin-top: 10px; color: var(--danger); font-size: 12px; font-weight: 600; }
     .wizard-actions { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); flex-wrap: wrap; }
     .wizard-actions button { flex: 1 1 140px; }
@@ -651,6 +699,11 @@
       font-size: 13px;
       font-weight: 600;
     }
+    .success-toast.error {
+      border-color: #fecaca;
+      background: #fef2f2;
+      color: #b91c1c;
+    }
 
     /* Modals */
     .assist-modal-overlay, .confirm-modal-overlay {
@@ -698,7 +751,9 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 10px;
     }
+    .assist-metric-pill strong { text-align: right; }
     .pill-label { color: var(--muted); font-weight: 600; }
     .score-high { color: var(--danger); }
     .assist-desc { font-size: 13px; color: var(--ink-2); margin: 0 0 20px; }
@@ -764,6 +819,7 @@
       <div class="badges">
         <span class="pill mode-full" id="modeBadge">Full Form</span>
         <span class="pill ws-off" id="wsBadge">Connecting...</span>
+        <button type="button" class="demo-trigger-btn" id="evalToggle" aria-expanded="false" aria-controls="evalBody">Demo Controls</button>
       </div>
     </header>
 
@@ -776,6 +832,7 @@
         <div class="btn-group">
           <button type="button" class="btn-warn" id="btnHesitate">Simulate Confusion (3s Pause)</button>
           <button type="button" class="btn-danger" id="btnRage">Simulate Friction (&gt;3 Clicks)</button>
+          <button type="button" class="btn-warn" id="btnErratic">Simulate Erratic Cursor</button>
           <button type="button" class="btn-ghost" id="btnFillDemo">Autofill Demo Profile</button>
           <button type="button" class="btn-ghost" id="btnRestore">Reset</button>
         </div>
@@ -806,8 +863,8 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
         </div>
         <div class="metric-info">
-          <small>Effort Index</small><strong id="mScore">0 / 100</strong>
-          <div class="bar-wrap" role="progressbar" aria-label="Effort index" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <small>Cognitive Load Score</small><strong id="mScore">0 / 100</strong>
+          <div class="bar-wrap" role="progressbar" aria-label="Cognitive Load Score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <div class="bar-fill" id="scoreBar"></div>
           </div>
         </div>
@@ -975,7 +1032,7 @@
                 </div>
                 <div class="consent-row">
                   <input id="agree" name="agree" data-field="agree" type="checkbox" required>
-                  <label for="agree">I confirm that all statements made in this application are true, accurate, and complete. <span class="required-mark">*</span></label>
+                  <label for="agree">I confirm that all statements made in this application are true, accurate, and <span style="white-space:nowrap;">complete. <span class="required-mark">*</span></span></label>
                 </div>
               </section>
             </div>
@@ -1021,7 +1078,7 @@
             <strong id="assistReason">Extended pause</strong>
           </div>
           <div class="assist-metric-pill">
-            <span class="pill-label">Effort Index:</span>
+            <span class="pill-label">Cognitive Load:</span>
             <strong id="assistScore" class="score-high">85 / 100</strong>
           </div>
         </div>
@@ -1059,8 +1116,8 @@
     const form = $("proposalForm");
     const formArea = $("formArea");
     const sections = Array.from(formArea.querySelectorAll(".form-section"));
-    const allowedTags = new Set(["DIV", "FORM", "P", "H2", "H3", "LABEL", "INPUT", "SELECT", "OPTION", "BUTTON", "SPAN", "STRONG", "UL", "LI"]);
-    const allowedAttrs = new Set(["class", "id", "type", "value", "placeholder", "for", "selected", "data-action", "data-start-section"]);
+    const allowedTags = new Set(["DIV", "SECTION", "FORM", "P", "H2", "H3", "LABEL", "INPUT", "SELECT", "OPTION", "BUTTON", "SPAN", "STRONG", "UL", "LI"]);
+    const allowedAttrs = new Set(["class", "id", "type", "value", "placeholder", "for", "selected", "data-action", "data-start-section", "data-target"]);
     const editedFields = new WeakSet();
     const clientFieldCache = new Map();
 
@@ -1068,14 +1125,25 @@
     let lastActivityTime = Date.now();
     let hasInteracted = false, isSimplified = false, isTransitioning = false, hesitationTriggered = false;
     let currentStep = 0, submitTimes = [], ws = null, pendingTimer = null;
-    let lastMousePos = null, lastMouseTime = null, cursorVelocity = 0, clickErrors = 0;
-    let pendingWizardMarkup = null, pendingWizardReason = "", pendingWizardSource = "";
+    let lastMousePos = null, lastMouseTime = null, lastMoveDelta = null, cursorVelocity = 0, clickErrors = 0;
+    let fieldSwitches = 0, lastFocusedField = null, erraticBurstTimes = [];
+    let pendingWizardMarkup = null, pendingWizardReason = "", pendingWizardSource = "", pendingWizardLatency = null, pendingWizardAstVerified = true;
     let isWaitingUserAcceptance = false, snoozeUntil = 0, lastSubmittedRecord = null;
-    let currentActiveFieldName = null;
+    let currentActiveFieldName = null, isSubmitting = false;
+
+    const STEP_CONVO_PROMPTS = {
+      policy: "Step 1 of 5 — Let's start with your coverage plan, sum insured, and billing cycle.",
+      personal: "Step 2 of 5 — Tell us about yourself so we can tailor your eligibility.",
+      employment: "Step 3 of 5 — Share your occupation, income bracket, and any medical history.",
+      contact: "Step 4 of 5 — Where should we send your policy updates and OTP?",
+      kyc: "Step 5 of 5 — Almost done! Confirm your KYC document, nominee, and declaration."
+    };
 
     if ($("evalToggle") && $("evalBody")) {
       $("evalToggle").addEventListener("click", () => {
-        $("evalBody").hidden = !$("evalBody").hidden;
+        const nextHidden = !$("evalBody").hidden;
+        $("evalBody").hidden = nextHidden;
+        $("evalToggle").setAttribute("aria-expanded", String(!nextHidden));
       });
     }
 
@@ -1245,7 +1313,7 @@
       for (const el of roots[0].querySelectorAll("*")) {
         if (!allowedTags.has(el.tagName) || ["INPUT", "SELECT", "OPTION"].includes(el.tagName)) return null;
         for (const attr of el.attributes) {
-          if (!allowedAttrs.has(attr.name.toLowerCase()) || /javascript:|data:/i.test(attr.value)) return null;
+          if (!allowedAttrs.has(attr.name.toLowerCase()) || /javascript:|data:|vbscript:/i.test(attr.value)) return null;
         }
         if (el.id) {
           if (ids.has(el.id)) return null;
@@ -1272,13 +1340,22 @@
         return;
       }
       const fadeOut = card.animate(
-        [{ opacity: 1, transform: "translateY(0)" }, { opacity: 0.35, transform: "translateY(4px)" }],
-        { duration: 120, easing: "ease-in", fill: "forwards" }
+        [
+          { opacity: 1, transform: "translateY(0) scale(1)" },
+          { opacity: 0.25, transform: "translateY(8px) scale(0.99)" }
+        ],
+        { duration: 150, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" }
       );
       fadeOut.onfinish = () => {
         fadeOut.cancel();
         callback();
-        card.animate([{ opacity: 0.35, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }], { duration: 200, easing: "ease-out" });
+        card.animate(
+          [
+            { opacity: 0.25, transform: "translateY(8px) scale(0.99)" },
+            { opacity: 1, transform: "translateY(0) scale(1)" }
+          ],
+          { duration: 240, easing: "cubic-bezier(0.16, 1, 0.3, 1)" }
+        );
       };
     }
 
@@ -1350,6 +1427,30 @@
       track.append(fill);
       progress.append(track);
 
+      const secKey = steps[currentStep].dataset.section || "";
+      let convoEl = root.querySelector("#wizardConvoPrompt");
+      if (!convoEl) {
+        convoEl = document.createElement("div");
+        convoEl.id = "wizardConvoPrompt";
+        convoEl.className = "wizard-convo-prompt";
+        const fieldsHost = root.querySelector("#wizardFields");
+        if (fieldsHost) fieldsHost.before(convoEl);
+      }
+      const promptText = STEP_CONVO_PROMPTS[secKey] || `Step ${currentStep + 1} of ${steps.length} — Complete this section to proceed.`;
+      const dashIdx = promptText.indexOf("—");
+      if (dashIdx > 0) {
+        convoEl.innerHTML = `<strong>${escapeHtml(promptText.slice(0, dashIdx + 1))}</strong>${escapeHtml(promptText.slice(dashIdx + 1))}`;
+      } else {
+        convoEl.textContent = promptText;
+      }
+
+      if (steps[currentStep].animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        steps[currentStep].animate(
+          [{ opacity: 0.4, transform: "translateX(8px)" }, { opacity: 1, transform: "translateX(0)" }],
+          { duration: 180, easing: "ease-out" }
+        );
+      }
+
       const firstControl = steps[currentStep].querySelector("input,select");
       if (firstControl) {
         const name = firstControl.dataset.field || firstControl.name || firstControl.id;
@@ -1364,14 +1465,19 @@
       if (status) status.textContent = message;
     }
 
-    function renderSimplified(markup, reason, source) {
+    function renderSimplified(markup, reason, source, latencyMs = null, astVerified = true) {
       if (isSimplified) return;
       const generatedWizard = validateAndGetWizard(markup);
+      const isClientFallback = !generatedWizard;
       const wizard = generatedWizard || validateAndGetWizard(createBackupShell());
       if (!wizard) {
         isTransitioning = false;
         return;
       }
+      const effectiveSource = isClientFallback ? "CLIENT_SAFE_FALLBACK" : (source || "CLIENT_SAFE_FALLBACK");
+      const isGeminiShell = effectiveSource === "GEMINI_STREAM" || effectiveSource === "CACHE_HIT" || effectiveSource === "GEMINI_LIVE";
+      const provenanceText = isGeminiShell ? "Gemini Guided Shell" : "Offline Safe Shell";
+
       // Preserve Gemini's generated headings/callouts; only add a default header if absent
       if (!wizard.querySelector("h2")) {
         const banner = document.createElement("div");
@@ -1386,6 +1492,18 @@
         wizard.prepend(banner);
       }
 
+      const metaBar = document.createElement("div");
+      metaBar.className = "wizard-meta-bar";
+      const latText = latencyMs != null ? `${Math.round(latencyMs)} ms` : "Instant";
+      metaBar.innerHTML = `
+        <div class="wizard-meta-badges">
+          <span class="provenance-badge ${isGeminiShell ? "provenance-gemini" : "provenance-fallback"}">${escapeHtml(provenanceText)}</span>
+          <span class="ast-badge">${astVerified ? "AST Verified" : "Safe Fallback"}</span>
+        </div>
+        <span style="color:var(--muted);font-weight:600;">Redesign: ${escapeHtml(latText)} · Data preserved locally</span>
+      `;
+      wizard.prepend(metaBar);
+
       isTransitioning = true;
       morph(() => {
         buildWizardSteps(wizard);
@@ -1398,7 +1516,7 @@
         isSimplified = true;
         isTransitioning = false;
       });
-      log(`Switched to Guided Steps (${reason}).`);
+      log(`Switched to Guided Steps (${reason} · ${provenanceText}).`);
     }
 
     function syncWizardToForm() {
@@ -1423,9 +1541,13 @@
         $("modeBadge").textContent = "Full Form";
         $("modeBadge").className = "pill mode-full";
         $("toast").hidden = true;
+        if ($("sectionNav")) {
+          $("sectionNav").querySelectorAll(".sec-pill").forEach(p => p.classList.toggle("active", p.dataset.jump === "policy"));
+        }
         isSimplified = false;
         isTransitioning = false;
         resetMetrics();
+        $("workspaceCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
       log("Returned to Full Form.");
     }
@@ -1433,8 +1555,10 @@
     function resetMetrics() {
       moves = 0; interactions = 0; submitTimes = [];
       hasInteracted = false; hesitationTriggered = false;
-      lastActivityTime = Date.now(); lastMousePos = null; lastMouseTime = null;
-      cursorVelocity = 0; clickErrors = 0; pendingWizardMarkup = null; isWaitingUserAcceptance = false;
+      lastActivityTime = Date.now(); lastMousePos = null; lastMouseTime = null; lastMoveDelta = null;
+      cursorVelocity = 0; clickErrors = 0; fieldSwitches = 0; lastFocusedField = null; erraticBurstTimes = [];
+      pendingWizardMarkup = null; pendingWizardLatency = null; pendingWizardAstVerified = true;
+      isWaitingUserAcceptance = false;
       if ($("assistModal")) $("assistModal").hidden = true;
       $("mMoves").textContent = "0 px/s";
       $("mClicks").textContent = "0";
@@ -1443,7 +1567,15 @@
     }
 
     function updateCognitiveScore() {
-      const frictionLoad = (interactions * 12) + (clickErrors * 10) + Math.min(25, Math.floor(moves / 6));
+      const idleSeconds = Math.floor((Date.now() - lastActivityTime) / 1000);
+      const velocityFactor = cursorVelocity > 1400 ? 22 : Math.min(18, Math.floor(cursorVelocity / 110));
+      const frictionLoad =
+        (interactions * 11) +
+        (clickErrors * 12) +
+        (fieldSwitches * 4) +
+        (erraticBurstTimes.length * 10) +
+        (hasInteracted ? Math.min(24, idleSeconds * 8) : 0) +
+        velocityFactor;
       setScore(Math.max(score, frictionLoad));
     }
 
@@ -1452,22 +1584,41 @@
       const activeSection = activeEl?.closest?.(".form-section")?.dataset.section
         || $("sectionNav")?.querySelector(".sec-pill.active")?.dataset.jump
         || "policy";
+      const allControls = Array.from(formArea.querySelectorAll("input,select"));
+      const completedFieldCount = allControls.filter(c => c.type === "checkbox" ? c.checked : String(c.value || "").trim() !== "").length;
+      const missingFields = allControls
+        .filter(c => !c.checkValidity())
+        .slice(0, 10)
+        .map(c => c.name || c.id);
       const incompleteSections = sections
         .filter(sec => Array.from(sec.querySelectorAll("input,select")).some(c => !c.checkValidity()))
         .map(sec => sec.dataset.section);
+      const activeLabelEl = activeEl?.id ? formArea.querySelector(`label[for="${activeEl.id}"]`) : null;
       return {
         formId: "insurance-proposal-v1",
         activeSection,
         activeField: currentActiveFieldName || "",
+        activeFieldLabel: activeLabelEl ? activeLabelEl.textContent.replace("*", "").trim() : "",
+        completedFieldCount,
+        totalFieldCount: allControls.length,
+        missingFields,
         incompleteSections,
+        telemetry: {
+          cursorVelocity,
+          idleSeconds: Math.floor((Date.now() - lastActivityTime) / 1000),
+          interactions,
+          clickErrors,
+          fieldSwitches,
+        },
       };
     }
 
     function triggerFriction(type, reason) {
       if (isSimplified || isTransitioning || Date.now() < snoozeUntil || isWaitingUserAcceptance) return;
       const usePopup = $("chkUsePopup") ? $("chkUsePopup").checked : true;
+      const wsOpen = ws && ws.readyState === WebSocket.OPEN;
       pendingWizardMarkup = null;
-      if (ws && ws.readyState === WebSocket.OPEN) {
+      if (wsOpen) {
         try {
           ws.send(JSON.stringify({ events: [{ type }], cognitiveScore: score, domContext: getNonPiiContext() }));
           log("Preparing guided step-by-step view.");
@@ -1482,11 +1633,16 @@
         $("assistReason").textContent = reason;
         $("assistScore").textContent = `${score} / 100`;
         $("assistModal").hidden = false;
+      } else if (!wsOpen) {
+        renderSimplified(createBackupShell(), reason, "CLIENT_SAFE_FALLBACK");
       } else {
         isTransitioning = true;
         pendingTimer = setTimeout(() => {
-          if (isTransitioning) renderSimplified(createBackupShell(), reason, "CLIENT_SAFE_FALLBACK");
-        }, 7000);
+          if (isTransitioning) {
+            isTransitioning = false;
+            renderSimplified(createBackupShell(), reason, "CLIENT_SAFE_FALLBACK", null, true);
+          }
+        }, 2500);
       }
     }
 
@@ -1498,7 +1654,7 @@
       hesitationTriggered = false;
       $("mClicks").textContent = String(interactions);
       updateCognitiveScore();
-      log(`${description} (${interactions} interactions).`);
+      log(`${description} (${interactions} interaction${interactions === 1 ? "" : "s"}).`);
       if (interactions > 3) {
         setScore(85);
         triggerFriction("rage_click", `Repeated form interactions (${interactions})`);
@@ -1506,12 +1662,19 @@
     }
 
     async function submitProposalData() {
+      if (isSubmitting) return;
       syncWizardToForm();
       const payload = {};
       for (const el of form.elements) {
         if (!el.name) continue;
         payload[el.name] = el.type === "checkbox" ? el.checked : el.value;
       }
+      isSubmitting = true;
+      const submitBtn = $("btnSubmit");
+      const confirmBtn = $("simplifiedView")?.querySelector('[data-action="confirm"]');
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Submitting..."; }
+      if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = "Submitting..."; }
+      $("toast").hidden = true;
       log("Submitting proposal for preliminary underwriting review...");
       try {
         const res = await fetch("/api/proposals/submit", {
@@ -1520,28 +1683,38 @@
           body: JSON.stringify(payload),
         });
         const result = await res.json();
-        if (result.status === "success" && result.record) {
+        if (res.ok && result.status === "success" && result.record) {
           lastSubmittedRecord = result.record;
           showConfirmationModal(result.record);
           log(`Proposal ${result.record.applicationId} reviewed (${result.record.underwriting.riskTier}).`);
         } else {
-          showToast("Proposal processed locally.");
+          const errMsg = result.message || "Please check your entries and try again.";
+          if (isSimplified) setWizardStatus(errMsg);
+          showToast(errMsg, true);
+          log(`Submission error: ${errMsg}`);
         }
       } catch (err) {
+        const netMsg = "Unable to reach the server. Please verify the backend is running.";
         log(`Submission note: ${err.message}`);
-        showToast("Proposal verified locally.");
+        if (isSimplified) setWizardStatus(netMsg);
+        showToast(netMsg, true);
+      } finally {
+        isSubmitting = false;
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Submit"; }
+        if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = "Confirm & Finish"; }
       }
     }
 
     function showConfirmationModal(record) {
       const u = record.underwriting;
+      const formattedTotal = Number(u.totalPayable).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       $("confirmSummary").innerHTML = `
         <div class="confirm-item"><small>Application ID</small><strong>${escapeHtml(record.applicationId)}</strong></div>
         <div class="confirm-item"><small>Applicant</small><strong>${escapeHtml(record.applicant.fullName)}</strong></div>
         <div class="confirm-item"><small>Plan &amp; Sum Insured</small><strong>${escapeHtml(record.coverage.policyType)} (${escapeHtml(record.coverage.sumInsured)})</strong></div>
         <div class="confirm-item"><small>Tenure &amp; Billing</small><strong>${escapeHtml(record.coverage.tenure)} · ${escapeHtml(record.coverage.frequency)}</strong></div>
         <div class="confirm-item"><small>Risk Tier</small><strong style="color:var(--emerald);">${escapeHtml(u.riskTier)}</strong></div>
-        <div class="confirm-item"><small>Total Payable (incl. 18% GST)</small><strong style="color:var(--accent);font-size:16px;">₹${Number(u.totalPayable).toLocaleString()}</strong></div>
+        <div class="confirm-item"><small>Total Payable (incl. 18% GST)</small><strong style="color:var(--accent);font-size:16px;">₹${formattedTotal}</strong></div>
         ${u.underwritingNote ? `<div class="confirm-item full"><small>Underwriting Note</small><strong>${escapeHtml(u.underwritingNote)}</strong></div>` : ""}
       `;
       $("confirmModal").hidden = false;
@@ -1567,7 +1740,11 @@
       }
     });
 
-    function showToast(msg) { $("toast").textContent = msg; $("toast").hidden = false; }
+    function showToast(msg, isError = false) {
+      $("toast").textContent = msg;
+      $("toast").classList.toggle("error", Boolean(isError));
+      $("toast").hidden = false;
+    }
     function firstInvalidControl(step) { return Array.from(step.querySelectorAll("input,select")).find(c => !c.checkValidity()); }
 
     function confirmWizard(root) {
@@ -1629,13 +1806,18 @@
             log(`Loaded guidance for ${response.fieldName}.`);
             return;
           }
+          if (response.type === "RENDER_UI_CHUNK") {
+            return;
+          }
           if (response.type === "RENDER_UI") {
             clearTimeout(pendingTimer);
             pendingWizardMarkup = response.html;
             pendingWizardReason = response.reason || "Assistance requested";
             pendingWizardSource = response.source || "BACKEND";
+            pendingWizardLatency = response.latencyMs != null ? Number(response.latencyMs) : null;
+            pendingWizardAstVerified = response.astVerified !== false;
             if (isWaitingUserAcceptance) {
-              log("Guided step view ready.");
+              log(`Guided step view ready (${pendingWizardLatency != null ? `${Math.round(pendingWizardLatency)} ms` : "cached"}).`);
             } else if (isTransitioning) {
               if ($("assistModal")) $("assistModal").hidden = true;
               if ($("btnAcceptSimplify")) {
@@ -1643,11 +1825,14 @@
                 $("btnAcceptSimplify").textContent = "Use Guided Steps";
               }
               isTransitioning = false;
-              renderSimplified(response.html, pendingWizardReason, pendingWizardSource);
+              renderSimplified(response.html, pendingWizardReason, pendingWizardSource, pendingWizardLatency, pendingWizardAstVerified);
             }
           } else if (response.type === "ERROR") {
             clearTimeout(pendingTimer);
-            if (isTransitioning) {
+            if (isWaitingUserAcceptance) {
+              pendingWizardMarkup = createBackupShell();
+              pendingWizardSource = "CLIENT_SAFE_FALLBACK";
+            } else if (isTransitioning) {
               if ($("assistModal")) $("assistModal").hidden = true;
               if ($("btnAcceptSimplify")) {
                 $("btnAcceptSimplify").disabled = false;
@@ -1690,19 +1875,35 @@
       moves++;
       let movedDist = 0;
       const now = performance.now();
+      const wallNow = Date.now();
       if (lastMousePos && lastMouseTime) {
         const dt = (now - lastMouseTime) / 1000;
-        movedDist = Math.hypot(event.clientX - lastMousePos.x, event.clientY - lastMousePos.y);
+        const dx = event.clientX - lastMousePos.x;
+        const dy = event.clientY - lastMousePos.y;
+        movedDist = Math.hypot(dx, dy);
         if (dt > 0.01) {
           cursorVelocity = Math.round(movedDist / dt);
           if (cursorVelocity > 1400) setScore(Math.max(score, 75));
+          // Detect rapid erratic direction reversals at high velocity
+          if (lastMoveDelta && movedDist > 18 && cursorVelocity > 900) {
+            const dot = (dx * lastMoveDelta.dx) + (dy * lastMoveDelta.dy);
+            if (dot < -250) {
+              erraticBurstTimes = erraticBurstTimes.filter(t => wallNow - t < 1500);
+              erraticBurstTimes.push(wallNow);
+              if (erraticBurstTimes.length >= 3) {
+                setScore(Math.max(score, 84));
+                triggerFriction("erratic_cursor", "Erratic cursor movement detected");
+              }
+            }
+          }
+          if (movedDist > 8) lastMoveDelta = { dx, dy };
         }
       }
       lastMousePos = { x: event.clientX, y: event.clientY };
       lastMouseTime = now;
       $("mMoves").textContent = `${cursorVelocity} px/s`;
       updateCognitiveScore();
-      if (hasInteracted && movedDist > 15) { lastActivityTime = Date.now(); hesitationTriggered = false; }
+      if (hasInteracted && movedDist > 15) { lastActivityTime = wallNow; hesitationTriggered = false; }
     });
 
     formArea.addEventListener("click", event => {
@@ -1719,6 +1920,16 @@
       }
     });
 
+    formArea.addEventListener("invalid", () => {
+      if (isSimplified || isTransitioning) return;
+      clickErrors++;
+      updateCognitiveScore();
+      if (clickErrors >= 3) {
+        setScore(Math.max(score, 82));
+        triggerFriction("rage_click", `Repeated validation errors (${clickErrors})`);
+      }
+    }, true);
+
     formArea.addEventListener("input", event => {
       const control = event.target.closest("input");
       if (control && !editedFields.has(control)) {
@@ -1731,6 +1942,9 @@
       if (input) editedFields.delete(input);
       const control = event.target.closest("input,select");
       if (control) {
+        const fname = control.name || control.id;
+        if (lastFocusedField && lastFocusedField !== fname) fieldSwitches++;
+        lastFocusedField = fname;
         showFieldCopilotFromControl(control);
         const secName = control.closest(".form-section")?.dataset.section;
         if (secName && $("sectionNav")) {
@@ -1789,7 +2003,14 @@
         $("assistModal").hidden = true;
         isWaitingUserAcceptance = false;
         isTransitioning = true;
-        renderSimplified(pendingWizardMarkup || createBackupShell(), pendingWizardReason || "User accepted", pendingWizardSource || "GEMINI_STREAM");
+        const src = pendingWizardMarkup ? (pendingWizardSource || "GEMINI_STREAM") : "CLIENT_SAFE_FALLBACK";
+        renderSimplified(
+          pendingWizardMarkup || createBackupShell(),
+          pendingWizardReason || "User accepted",
+          src,
+          pendingWizardLatency,
+          pendingWizardAstVerified
+        );
         return;
       }
       // Wait briefly for Gemini's live response instead of immediately using static fallback
@@ -1801,8 +2022,16 @@
         btn.disabled = false;
         btn.textContent = "Use Guided Steps";
         $("assistModal").hidden = true;
-        if (isTransitioning) renderSimplified(pendingWizardMarkup || createBackupShell(), pendingWizardReason || "User accepted", pendingWizardSource || "CLIENT_SAFE_FALLBACK");
-      }, 8000);
+        if (isTransitioning) {
+          renderSimplified(
+            pendingWizardMarkup || createBackupShell(),
+            pendingWizardReason || "User accepted",
+            pendingWizardSource || "CLIENT_SAFE_FALLBACK",
+            pendingWizardLatency,
+            pendingWizardAstVerified
+          );
+        }
+      }, 2500);
     });
 
     $("btnDismissSimplify").addEventListener("click", () => {
@@ -1829,6 +2058,16 @@
       setScore(90);
       triggerFriction("rage_click", "Repeated form clicks");
     });
+
+    if ($("btnErratic")) {
+      $("btnErratic").addEventListener("click", () => {
+        if (isSimplified || isTransitioning) return;
+        cursorVelocity = 2150;
+        $("mMoves").textContent = `${cursorVelocity} px/s`;
+        setScore(88);
+        triggerFriction("erratic_cursor", "Erratic cursor movement detected");
+      });
+    }
 
     $("btnFillDemo").addEventListener("click", () => {
       const sample = {

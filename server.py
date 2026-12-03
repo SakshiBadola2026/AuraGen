@@ -3,6 +3,7 @@ import html
 import json
 import os
 import re
+import sqlite3
 import time
 import uuid
 from datetime import datetime
@@ -100,6 +101,45 @@ async def ask_gemini(prompt, system=None, json_mode=False, timeout=5.0):
     return None
 
 
+async def ask_gemini_stream(prompt, system=None, timeout=1.8, on_chunk=None):
+    """Stream tokens from Gemini with a strict latency budget for sub-2s redesigns."""
+    global key_index
+    keys = get_api_keys()
+    if not keys:
+        return None
+    cfg = {"temperature": 0.15}
+    if system:
+        cfg["system_instruction"] = system
+
+    for _ in range(min(len(keys), 3)):
+        key = keys[key_index % len(keys)]
+        key_index += 1
+        chunks = []
+        try:
+            client = genai.Client(api_key=key)
+
+            async def _consume():
+                stream = await client.aio.models.generate_content_stream(
+                    model=PRIMARY_MODEL,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(**cfg),
+                )
+                async for part in stream:
+                    text = getattr(part, "text", None)
+                    if text:
+                        chunks.append(text)
+                        if on_chunk:
+                            await on_chunk(text)
+
+            await asyncio.wait_for(_consume(), timeout=timeout)
+            full_text = "".join(chunks).strip()
+            if full_text:
+                return full_text
+        except Exception:
+            continue
+    return None
+
+
 # --- 3. AI ELEMENT / FIELD GUIDANCE (ANY FRONTEND) ---
 def safe_token(value, fallback="item"):
     cleaned = re.sub(r"[^A-Za-z0-9_-]", "", str(value or ""))[:40]
@@ -159,11 +199,13 @@ def build_wizard_prompt(title=FORM_TITLE, sections=FORM_SECTIONS, form_tag_id="w
     btn_labels = {"previous": "Previous", "next": "Next section", "confirm": "Confirm &amp; Finish", "restore": "Back to Full Form"}
     btns_html = "".join(f'<button type="button" class="{btn_classes.get(a, "btn-ghost")}" data-action="{a}">{btn_labels.get(a, a.title())}</button>' for a in actions)
     return (
-        f"You are AuraGen, an adaptive UI generator for '{html.escape(str(title))}'. Output compact raw HTML only (no markdown fences).\n"
-        '- Root: <div class="wizard-box">...</div> with tailored <h2>, short <p>, and <div class="wizard-callout"><strong>...</strong><ul class="wizard-checklist"><li>...</li></ul></div> (2-3 items, no PII).\n'
-        f'- One <form id="{form_tag_id}" data-start-section="SECTION"> ({sec_rule}) containing {slots_html}, and:\n'
+        f"You are AuraGen, an adaptive conversational UI generator for '{html.escape(str(title))}'. Output compact raw HTML only (no markdown fences).\n"
+        "- Use AuraGen's design system classes: wizard-box, wizard-callout, wizard-checklist, wizard-actions, btn-primary, btn-ghost, btn-success.\n"
+        "- Root: <div class=\"wizard-box\">...</div> with a warm conversational <h2>, reassuring short <p> tailored to the user's friction point and activeSection/activeField, and <div class=\"wizard-callout\"><strong>...</strong><ul class=\"wizard-checklist\"><li>...</li></ul></div> (2-3 actionable tips, zero PII).\n"
+        f'- One <form id="{form_tag_id}" data-start-section="SECTION"> ({sec_rule}; prefer activeSection if provided) containing {slots_html}, and:\n'
         f'<div class="wizard-actions">{btns_html}</div>\n'
-        "- Never use <input>, <select>, <textarea>, <style>, <script>, comments, or javascript:/data: URLs."
+        "- Allowed tags ONLY: div, section, form, p, h2, h3, label, button, span, strong, ul, li.\n"
+        "- Never use <input>, <select>, <textarea>, <style>, <script>, comments, inline event handlers, or javascript:/data:/vbscript: URLs."
     )
 
 
@@ -196,7 +238,7 @@ class SafeHTMLCheck(HTMLParser):
         a = {k.lower(): (v or "") for k, v in attrs}
         if tag not in self.ALLOWED_TAGS or any(k not in self.ALLOWED_ATTRS for k in a) or (self.root_seen and not self.stack):
             self.ok = False
-        if any("javascript:" in v.lower() or "data:" in v.lower() for v in a.values()):
+        if any(bad in v.lower() for v in a.values() for bad in ("javascript:", "data:", "vbscript:")):
             self.ok = False
         if not self.root_seen:
             self.root_seen = True
@@ -265,19 +307,25 @@ def fallback_html(wizard_mode=True, form_tag_id="wizardForm", slots=None, action
     return '<div class="auragen-assist-panel"><h2>Need a hand?</h2><p>Here is a quick summary of what you can do next.</p><div class="wizard-callout"><strong>Quick Steps</strong><ul class="wizard-checklist"><li>Review the highlighted section</li><li>Use search or filters to jump directly</li></ul></div><div class="wizard-actions"><button type="button" class="btn-ghost" data-action="dismiss">Dismiss</button></div></div>'
 
 
-async def generate_adaptive_ui(trigger, score, context):
+async def generate_adaptive_ui(trigger, score, context, on_chunk=None):
     wizard_mode = context.get("mode") == "wizard" or bool(context.get("formId"))
     form_tag_id = safe_token(context.get("wizardFormId"), "wizardForm")
     slots = list(dict.fromkeys(safe_token(s, "slot") for s in context["slots"][:8])) if isinstance(context.get("slots"), list) and context["slots"] else None
     actions = list(dict.fromkeys(safe_token(a, "action") for a in context["actions"][:8])) if isinstance(context.get("actions"), list) and context["actions"] else None
     sections = context.get("sections") if isinstance(context.get("sections"), list) else FORM_SECTIONS
 
-    key = f"{int(wizard_mode)}|{trigger}|{json.dumps(context, sort_keys=True)}"
+    # Cache by structural layout context (ignore volatile numeric counters so repeat triggers hit cache in <5ms)
+    cache_ctx = {k: v for k, v in context.items() if k != "telemetry"}
+    key = f"{int(wizard_mode)}|{trigger}|{json.dumps(cache_ctx, sort_keys=True)}"
     if key in UI_CACHE:
         return UI_CACHE[key], "CACHE_HIT"
 
     sys_prompt = build_wizard_prompt(context.get("title", FORM_TITLE), sections, form_tag_id, slots, actions) if wizard_mode else UNIVERSAL_PROMPT
-    raw = await ask_gemini(f"Trigger: {trigger} (score {score}/100). Context: {json.dumps(context, ensure_ascii=False)}", system=sys_prompt, timeout=8.0)
+    user_prompt = f"Trigger: {trigger} (Cognitive Load Score {score}/100). Non-PII DOM Context: {json.dumps(context, ensure_ascii=False)}"
+    if on_chunk:
+        raw = await ask_gemini_stream(user_prompt, system=sys_prompt, timeout=1.8, on_chunk=on_chunk)
+    else:
+        raw = await ask_gemini(user_prompt, system=sys_prompt, timeout=5.0)
     if raw:
         markup = re.sub(r"^```(?:html)?\s*|\s*```$", "", raw.strip())
         if validate_html(markup, wizard_mode=wizard_mode, valid_sections=set(sections), form_tag_id=form_tag_id, slots=slots, actions=actions):
@@ -286,59 +334,175 @@ async def generate_adaptive_ui(trigger, score, context):
     return fallback_html(wizard_mode, form_tag_id, slots, actions), "SERVER_SAFE_FALLBACK"
 
 
-generate_wizard_html = generate_adaptive_ui
-
-
-# --- 5. AI UNDERWRITING & UNIVERSAL SUBMISSION REVIEW ---
-PII_KEYS = {"name", "fullname", "email", "phone", "mobile", "address", "pan", "aadhaar", "ssn", "password", "idnumber", "nomineename", "token"}
-
-
-async def assess_proposal_with_llm(data):
-    """Evaluate insurance proposals OR any generic application payload without PII."""
-    if "sumInsured" not in data and "policyType" not in data:
-        safe_data = {k: v for k, v in data.items() if k.lower() not in PII_KEYS}
-        raw = await ask_gemini(
-            "Review this anonymized application/checkout submission. "
-            'Return JSON {"status": "REVIEWED", "category": "2-4 word summary tier", "note": "1 concise professional sentence"}: '
-            + json.dumps(safe_data, ensure_ascii=False),
-            json_mode=True, timeout=8.0,
-        )
-        if raw:
-            try:
-                r = parse_json(raw)
-                return "", {"status": str(r.get("status", "REVIEWED")), "riskTier": str(r.get("category", "Standard")), "underwritingNote": str(r.get("note", "Submission reviewed.")), "assessedBy": "GEMINI_LLM"}
-            except Exception:
-                pass
-        return "", {"status": "REVIEWED", "riskTier": "Standard", "underwritingNote": "Submission verified locally.", "assessedBy": "OFFLINE_FALLBACK"}
-
-    sum_str, freq = str(data.get("sumInsured", "₹10,00,000")), str(data.get("frequency", "Annual"))
-    profile = {k: data.get(k, d) for k, d in (("policyType", "Health Insurance"), ("sumInsured", sum_str), ("tenure", "3 Years"), ("frequency", freq), ("dob", ""), ("tobacco", "No"), ("occupation", ""), ("income", ""), ("medical", "None"))}
-    prompt = (
-        "Calculate INR insurance quote from this anonymized profile (basePremium=0.0085*sumInsured; +20% tobacco if Occasional/Regular/Yes; +15% medical if not None; -8% if Annual; net=max(1800,...); gst18=0.18*net; totalPayable=net+gst18). "
-        'Return JSON {"riskTier":"Standard Risk"|"Rated Risk","basePremium":num,"discount":num,"gst18":num,"totalPayable":num,"status":"APPROVED_PRELIMINARY","underwritingNote":"1 sentence"}: '
-        + json.dumps(profile)
-    )
-    raw = await ask_gemini(prompt, json_mode=True, timeout=8.0)
-    if raw:
+async def warm_ui_cache():
+    """Pre-warm adaptive wizard shells for primary friction triggers so redesigns resolve under 2 seconds."""
+    if not get_api_keys() or not FORM_SECTIONS:
+        return
+    default_ctx = {
+        "formId": "insurance-proposal-v1",
+        "activeSection": FORM_SECTIONS[0],
+        "activeField": "",
+        "incompleteSections": FORM_SECTIONS,
+    }
+    for trig, score in (("hesitation", 72), ("rage_click", 85), ("erratic_cursor", 80)):
         try:
-            r = parse_json(raw)
-            return sum_str, {
-                "riskTier": str(r["riskTier"]), "basePremium": round(float(r["basePremium"]), 2),
-                "discount": round(float(r["discount"]), 2), "gst18": round(float(r["gst18"]), 2),
-                "totalPayable": round(float(r["totalPayable"]), 2), "status": str(r.get("status", "APPROVED_PRELIMINARY")),
-                "underwritingNote": str(r.get("underwritingNote", "Preliminary underwriting completed.")), "assessedBy": "GEMINI_LLM",
-            }
+            await generate_adaptive_ui(trig, score, default_ctx)
         except Exception:
             pass
 
-    amt = 5_000_000 if ("50,00,000" in sum_str or "50L" in sum_str) else 2_500_000 if ("25,00,000" in sum_str or "25L" in sum_str) else 500_000 if ("5,00,000" in sum_str or "5L" in sum_str) else 1_000_000
+
+generate_wizard_html = generate_adaptive_ui
+
+
+# --- 5. LOCAL UNDERWRITING & SQLITE STORAGE (ZERO USER DATA SENT TO AI) ---
+def init_db():
+    """Ensure the SQLite database and applications table exist."""
+    db_path = DATA_DIR / "auragen.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS applications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    application_id VARCHAR(64) NOT NULL,
+                    user_id INTEGER,
+                    submitted_at DATETIME NOT NULL,
+                    applicant_name VARCHAR(160) NOT NULL,
+                    applicant_email VARCHAR(255) NOT NULL,
+                    policy_type VARCHAR(100) NOT NULL,
+                    sum_insured VARCHAR(60) NOT NULL,
+                    risk_tier VARCHAR(80) NOT NULL,
+                    total_payable FLOAT NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+    finally:
+        conn.close()
+
+
+def save_application_to_db(record):
+    """Save a submitted application record into the SQLite database."""
+    init_db()
+    db_path = DATA_DIR / "auragen.db"
+    applicant = record.get("applicant", {})
+    coverage = record.get("coverage", {})
+    uw = record.get("underwriting") or record.get("review") or {}
+
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO applications (
+                    application_id, user_id, submitted_at, applicant_name,
+                    applicant_email, policy_type, sum_insured, risk_tier,
+                    total_payable, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.get("applicationId", ""),
+                    None,
+                    record.get("submittedAt", ""),
+                    str(applicant.get("fullName") or record.get("data", {}).get("fullName") or "Applicant")[:160],
+                    str(applicant.get("email") or record.get("data", {}).get("email") or "")[:255],
+                    str(coverage.get("policyType") or record.get("data", {}).get("policyType") or "General")[:100],
+                    str(coverage.get("sumInsured") or "")[:60],
+                    str(uw.get("riskTier") or "Standard")[:80],
+                    float(uw.get("totalPayable", 0.0)),
+                    json.dumps(record, ensure_ascii=False),
+                ),
+            )
+    finally:
+        conn.close()
+
+
+def sanitize_dom_context(ctx):
+    """Keep only structural UI metadata and non-PII completion/telemetry counts (zero user-entered values)."""
+    if not isinstance(ctx, dict):
+        return {}
+    telemetry = ctx.get("telemetry")
+    safe_telemetry = None
+    if isinstance(telemetry, dict):
+        safe_telemetry = {}
+        for k in ("cursorVelocity", "idleSeconds", "interactions", "clickErrors", "fieldSwitches"):
+            if k in telemetry:
+                try:
+                    safe_telemetry[k] = max(0, int(telemetry[k]))
+                except (ValueError, TypeError):
+                    pass
+    return {
+        k: v for k, v in {
+            "formId": str(ctx.get("formId", ""))[:40] or None,
+            "wizardFormId": str(ctx.get("wizardFormId", ""))[:40] or None,
+            "mode": str(ctx.get("mode", ""))[:20] or None,
+            "pageType": str(ctx.get("pageType", ""))[:40] or None,
+            "title": str(ctx.get("title", ""))[:60] or None,
+            "activeSection": str(ctx.get("activeSection", ""))[:40] or None,
+            "activeField": str(ctx.get("activeField", ""))[:60] or None,
+            "activeFieldLabel": str(ctx.get("activeFieldLabel", ""))[:80] or None,
+            "completedFieldCount": int(ctx["completedFieldCount"]) if isinstance(ctx.get("completedFieldCount"), int) else None,
+            "totalFieldCount": int(ctx["totalFieldCount"]) if isinstance(ctx.get("totalFieldCount"), int) else None,
+            "missingFields": [str(s)[:40] for s in ctx["missingFields"][:10]] if isinstance(ctx.get("missingFields"), list) else None,
+            "sections": [str(s)[:30] for s in ctx["sections"][:8]] if isinstance(ctx.get("sections"), list) else None,
+            "slots": [str(s)[:30] for s in ctx["slots"][:8]] if isinstance(ctx.get("slots"), list) else None,
+            "actions": [str(s)[:20] for s in ctx["actions"][:8]] if isinstance(ctx.get("actions"), list) else None,
+            "incompleteSections": [str(s)[:30] for s in ctx["incompleteSections"][:8]] if isinstance(ctx.get("incompleteSections"), list) else None,
+            "telemetry": safe_telemetry or None,
+        }.items() if v is not None
+    }
+
+
+def calculate_local_quote(data, sum_str, freq):
+    """Deterministically calculate INR quote amounts and default risk tier."""
+    s_up = sum_str.upper()
+    amt = (
+        5_000_000 if ("50,00,000" in s_up or "50L" in s_up)
+        else 2_500_000 if ("25,00,000" in s_up or "25L" in s_up)
+        else 500_000 if ("5,00,000" in s_up or "5L" in s_up)
+        else 1_000_000
+    )
     base = amt * 0.0085
     tob = base * 0.20 if any(w in str(data.get("tobacco", "")).lower() for w in ("regular", "occasional", "yes")) else 0.0
-    med = base * 0.15 if (str(data.get("medical", "")).strip().lower() not in ("", "none")) else 0.0
+    med_val = str(data.get("medical", "")).strip().lower()
+    med = base * 0.15 if med_val not in ("", "none", "no", "n/a", "nil") else 0.0
     disc = base * 0.08 if "annual" in freq.lower() else 0.0
-    net = max(1800, base + tob + med - disc)
+    net = max(1800.0, base + tob + med - disc)
     gst = round(net * 0.18, 2)
-    return sum_str, {"riskTier": "Standard Risk" if tob == 0 and med == 0 else "Rated Risk", "basePremium": round(base, 2), "discount": round(disc, 2), "gst18": gst, "totalPayable": round(net + gst, 2), "status": "APPROVED_PRELIMINARY", "underwritingNote": "Preliminary quote calculated via local fallback rules.", "assessedBy": "OFFLINE_FALLBACK"}
+    return {
+        "riskTier": "Standard Risk" if tob == 0 and med == 0 else "Rated Risk",
+        "basePremium": round(base, 2),
+        "discount": round(disc, 2),
+        "gst18": gst,
+        "totalPayable": round(net + gst, 2),
+    }
+
+
+async def assess_proposal_with_llm(data):
+    """Evaluate proposals 100% locally so zero user data is ever sent to AI."""
+    if "sumInsured" not in data and "policyType" not in data:
+        return "", {
+            "status": "REVIEWED",
+            "riskTier": "Standard",
+            "underwritingNote": "Submission verified locally with zero data sent to AI.",
+            "assessedBy": "LOCAL_ENGINE",
+        }
+
+    sum_str = str(data.get("sumInsured") or "₹10,00,000")
+    freq = str(data.get("frequency") or "Annual")
+    quote = calculate_local_quote(data, sum_str, freq)
+    note = (
+        "Standard risk terms applied locally with zero data sent to AI."
+        if quote["riskTier"] == "Standard Risk"
+        else "Rated risk loading applied locally based on declared lifestyle or medical history; zero data sent to AI."
+    )
+    return sum_str, {
+        **quote,
+        "status": "APPROVED_PRELIMINARY",
+        "underwritingNote": note,
+        "assessedBy": "LOCAL_ENGINE",
+    }
 
 
 # --- 6. FASTAPI APP, CORS, ROUTES & WEBSOCKET ---
@@ -348,7 +512,9 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
 
 @app.on_event("startup")
 async def startup_event():
+    init_db()
     asyncio.create_task(warm_field_guides())
+    asyncio.create_task(warm_ui_cache())
 
 
 @app.get("/")
@@ -361,7 +527,16 @@ async def serve_frontend():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "platform": "AuraGen Enterprise", "keys_loaded": len(get_api_keys()), "sections_discovered": FORM_SECTIONS, "fields_discovered": len(FORM_FIELDS), "guides_cached": len(FIELD_GUIDE_CACHE), "model": PRIMARY_MODEL}
+    return {
+        "status": "ok",
+        "platform": "AuraGen Enterprise",
+        "keys_loaded": len(get_api_keys()),
+        "sections_discovered": FORM_SECTIONS,
+        "fields_discovered": len(FORM_FIELDS),
+        "guides_cached": len(FIELD_GUIDE_CACHE),
+        "ui_cached": len(UI_CACHE),
+        "model": PRIMARY_MODEL,
+    }
 
 
 @app.get("/api/field-guidance")
@@ -382,10 +557,17 @@ async def adapt_ui_endpoint(request: Request):
     except Exception:
         return JSONResponse({"status": "error", "message": "Invalid JSON or cognitiveScore"}, status_code=400)
     trigger = str(payload.get("trigger", "hesitation"))[:40]
-    ctx = payload.get("domContext") if isinstance(payload.get("domContext"), dict) else {}
+    ctx = sanitize_dom_context(payload.get("domContext"))
     t0 = time.time()
     markup, source = await generate_adaptive_ui(trigger, score, ctx)
-    return {"status": "ok", "html": markup, "reason": trigger, "latencyMs": round((time.time() - t0) * 1000, 2), "source": source}
+    return {
+        "status": "ok",
+        "html": markup,
+        "reason": trigger,
+        "latencyMs": round((time.time() - t0) * 1000, 2),
+        "source": source,
+        "astVerified": source != "SERVER_SAFE_FALLBACK",
+    }
 
 
 @app.post("/api/submit")
@@ -395,32 +577,51 @@ async def submit_proposal(request: Request):
         data = await request.json()
         if not isinstance(data, dict):
             return JSONResponse({"status": "error", "message": "Payload must be a JSON object"}, status_code=400)
+        if not data:
+            return JSONResponse({"status": "error", "message": "Submission payload cannot be empty"}, status_code=400)
     except Exception:
         return JSONResponse({"status": "error", "message": "Invalid JSON"}, status_code=400)
 
+    is_insurance = "sumInsured" in data or "policyType" in data
+    if is_insurance:
+        if "agree" in data and not data.get("agree"):
+            return JSONResponse({"status": "error", "message": "Declaration consent is required."}, status_code=400)
+        if "agree" in data and not str(data.get("fullName", "")).strip():
+            return JSONResponse({"status": "error", "message": "Full Legal Name is required."}, status_code=400)
+        email = str(data.get("email", "")).strip()
+        if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+            return JSONResponse({"status": "error", "message": "Please enter a valid email address."}, status_code=400)
+        pincode = str(data.get("pincode", "")).strip()
+        if pincode and not re.match(r"^[0-9]{6}$", pincode):
+            return JSONResponse({"status": "error", "message": "Postal PIN Code must be 6 digits."}, status_code=400)
+
     sum_str, underwriting = await assess_proposal_with_llm(data)
-    if "sumInsured" in data or "policyType" in data:
+    if is_insurance:
+        applicant_keys = (
+            "fullName", "email", "phone", "dob", "gender", "maritalStatus", "nationality",
+            "tobacco", "occupation", "income", "employer", "medical", "address",
+            "cityState", "pincode", "idType", "idNumber", "nomineeName", "nomineeRelation",
+            "prevPolicy", "agree",
+        )
         record = {
             "applicationId": f"AURA-{datetime.now().year}-{uuid.uuid4().hex[:6].upper()}",
             "submittedAt": datetime.now().isoformat(),
-            "applicant": {k: data.get(k, "") for k in ("fullName", "email", "phone", "dob", "cityState", "idType", "idNumber", "nomineeName", "nomineeRelation")},
-            "coverage": {"policyType": data.get("policyType", "Health Insurance"), "sumInsured": sum_str, "tenure": data.get("tenure", "3 Years"), "frequency": str(data.get("frequency", "Annual"))},
+            "applicant": {k: data.get(k, "") for k in applicant_keys},
+            "coverage": {
+                "policyType": data.get("policyType") or "Health Insurance",
+                "sumInsured": sum_str,
+                "tenure": data.get("tenure") or "3 Years",
+                "startDate": data.get("startDate", ""),
+                "frequency": str(data.get("frequency") or "Annual"),
+            },
             "underwriting": underwriting,
         }
-        record["applicant"]["fullName"] = record["applicant"]["fullName"] or "Applicant"
+        record["applicant"]["fullName"] = str(record["applicant"]["fullName"]).strip() or "Applicant"
     else:
         record = {"applicationId": f"AURA-{datetime.now().year}-{uuid.uuid4().hex[:6].upper()}", "submittedAt": datetime.now().isoformat(), "data": data, "review": underwriting}
 
     async with DATA_LOCK:
-        db_file = DATA_DIR / "applications.json"
-        try:
-            existing = json.loads(db_file.read_text(encoding="utf-8")) if db_file.exists() else []
-            if not isinstance(existing, list):
-                existing = []
-        except Exception:
-            existing = []
-        existing.append(record)
-        db_file.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
+        save_application_to_db(record)
     return JSONResponse({"status": "success", "record": record})
 
 
@@ -461,25 +662,21 @@ async def telemetry_ws(ws: WebSocket):
                     continue
                 raw_score = payload.get("cognitiveScore")
                 score = max(0, min(100, int(raw_score if raw_score is not None else 0)))
-                ctx = payload.get("domContext") if isinstance(payload.get("domContext"), dict) else {}
-                safe_ctx = {
-                    k: v for k, v in {
-                        "formId": str(ctx.get("formId", ""))[:40] or None,
-                        "wizardFormId": str(ctx.get("wizardFormId", ""))[:40] or None,
-                        "mode": str(ctx.get("mode", ""))[:20] or None,
-                        "pageType": str(ctx.get("pageType", ""))[:40] or None,
-                        "title": str(ctx.get("title", ""))[:60] or None,
-                        "activeSection": str(ctx.get("activeSection", ""))[:40] or None,
-                        "activeField": str(ctx.get("activeField", ""))[:60] or None,
-                        "sections": [str(s)[:30] for s in ctx["sections"][:8]] if isinstance(ctx.get("sections"), list) else None,
-                        "slots": [str(s)[:30] for s in ctx["slots"][:8]] if isinstance(ctx.get("slots"), list) else None,
-                        "actions": [str(s)[:20] for s in ctx["actions"][:8]] if isinstance(ctx.get("actions"), list) else None,
-                        "incompleteSections": [str(s)[:30] for s in ctx["incompleteSections"][:8]] if isinstance(ctx.get("incompleteSections"), list) else None,
-                    }.items() if v is not None
-                }
+                safe_ctx = sanitize_dom_context(payload.get("domContext"))
                 t0 = time.time()
-                markup, source = await generate_adaptive_ui(trigger, score, safe_ctx)
-                await ws.send_json({"type": "RENDER_UI", "html": markup, "reason": trigger, "latencyMs": round((time.time() - t0) * 1000, 2), "source": source})
+
+                async def _stream_chunk(chunk_text):
+                    await ws.send_json({"type": "RENDER_UI_CHUNK", "chunk": chunk_text[:240], "reason": trigger})
+
+                markup, source = await generate_adaptive_ui(trigger, score, safe_ctx, on_chunk=_stream_chunk)
+                await ws.send_json({
+                    "type": "RENDER_UI",
+                    "html": markup,
+                    "reason": trigger,
+                    "latencyMs": round((time.time() - t0) * 1000, 2),
+                    "source": source,
+                    "astVerified": source != "SERVER_SAFE_FALLBACK",
+                })
             except (json.JSONDecodeError, ValueError, TypeError) as err:
                 await ws.send_json({"type": "ERROR", "message": str(err)})
     except WebSocketDisconnect:
