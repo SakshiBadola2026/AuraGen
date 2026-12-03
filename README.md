@@ -2,16 +2,16 @@
 
 **Live Demo:** https://auragen-ycuq.onrender.com/
 
-AuraGen is a privacy-first adaptive UI demo for a 25-field insurance proposal (plus consent declaration).
-Its vanilla HTML/CSS/JavaScript frontend observes interaction friction and turns the form into a guided five-section wizard. FastAPI serves the page, auto-discovers form fields from `index.html`, generates Gemini field guidance and wizard shells over WebSockets, and runs anonymized AI underwriting on demo submission.
+AuraGen is a privacy-first adaptive UI demo for a 25-field insurance proposal (plus consent declaration, 26 total controls).
+Its vanilla HTML/CSS/JavaScript frontend observes interaction friction and turns the form into a guided five-section wizard. FastAPI serves the page, auto-discovers form fields from `index.html`, generates Gemini (`gemini-3.5-flash-lite`) field guidance and wizard shells over WebSockets, and runs deterministic local underwriting on demo submission.
 
 ## Privacy and demo limitations
 
 - **Do not enter real PAN, Aadhaar, health, financial, or contact details.**
   This is a UI demo, not an insurer or an application processing system.
-- **Zero PII sent to Gemini:** The WebSocket sends only a friction event, cognitive-load score, and static form version. Gemini receives the auto-discovered field schema and trigger metadata for wizard/guide generation, and only anonymized risk attributes (never name, email, phone, address, PAN/ID, or nominee details) during demo underwriting assessment.
+- **Zero user data sent to Gemini:** The WebSocket sends only sanitized structural context (`sanitize_dom_context`: friction trigger, cognitive-load score, active section/field names, and static form metadata). Gemini receives only auto-discovered static field labels and trigger metadata for tooltip/wizard generation—never user-entered form values or submission payloads.
   - The wizard displays a provenance badge: live/cached Gemini output is labeled `Gemini Guided Shell`; fallback output says `Offline Safe Shell`.
-- Submitting the form saves a local demo record in `data/applications.json` and shows a preliminary AI underwriting receipt. Nothing is transmitted or submitted to an insurer.
+- Submitting the form validates required fields, calculates the quote locally (`LOCAL_ENGINE` in Python), and saves a demo record in a local SQLite database (`data/auragen.db`, `applications` table) alongside a downloadable summary receipt. Nothing is transmitted or submitted to an insurer.
 - Before collecting real data, add an authorized backend, authentication, consent and retention policies, encryption, audit controls, and the insurer's approved submission integration.
 
 ## Run locally (Windows PowerShell)
@@ -43,12 +43,12 @@ Use the host's native Python runtime (Python 3.12 or newer):
 
 ## Test the app
 
-1. **Dropdown & field guidance:** Click or change any field or dropdown (e.g., **Insurance Type**) to view live Gemini AI guidance in the **Field Assistance** panel and inline card.
-2. **Three-second hesitation:** Interact with any field and pause for three seconds.
-3. **Form friction:** Click/edit/change controls in the full proposal more than three times.
+1. **Dropdown & field guidance:** Click, tab to, or change any field or dropdown (e.g., **Insurance Type**) to view live Gemini AI guidance in the **Field Assistance** panel and inline card.
+2. **Extended pause hesitation:** Interact with any field and pause idle for 10 seconds (or use Demo Simulation for a 3-second pause).
+3. **Rapid click / misclick friction:** Rapidly click a control 4+ times within 2.5 seconds (or misclick outside controls 4+ times).
 4. **Rapid submit:** Click **Submit** three times within two seconds.
 5. **Edit and restore:** Trigger the guided steps, edit fields across the five sections, then choose **Back to Full Form**. Edits are copied back in the browser.
-6. **Confirm & AI Underwriting:** Complete required fields and consent, then choose **Confirm & Finish** (in guided steps) or **Submit** (in the full form).
+6. **Confirm & Local Underwriting:** Complete required fields and consent, then choose **Confirm & Finish** (in guided steps) or **Submit** (in the full form).
 7. **Offline fallback:** Stop the server and trigger friction. The browser renders the guided flow without a WebSocket.
 8. **Reset:** Reload or return to the full form to clear metrics.
 9. **Health check:** Run `Invoke-RestMethod http://127.0.0.1:8765/health`.
