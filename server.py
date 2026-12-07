@@ -167,6 +167,15 @@ async def warm_field_guides(custom_fields=None, app_title=FORM_TITLE, page_conte
         pass
 
 
+DEFAULT_FIELD_FALLBACKS = {
+    "prevPolicy": ("Old policy number to carry over No Claim Bonus.", "POL-98234-OLD"),
+    "idNumber": ("Enter your official government ID number.", "ABCDE1234F"),
+    "pincode": ("6-digit area postal PIN code.", "248001"),
+    "medical": ("Mention past conditions or type None.", "None"),
+    "agree": ("Check to confirm all details are accurate.", "Checked"),
+}
+
+
 async def get_field_guidance(name, label, page_context=""):
     cache_key = f"{page_context}:{name}" if page_context else name
     if cache_key in FIELD_GUIDE_CACHE:
@@ -174,7 +183,7 @@ async def get_field_guidance(name, label, page_context=""):
     ctx_note = f" on a '{page_context}' page" if page_context else ""
     raw = await ask_gemini(
         f'Return JSON {{"guide": "max 10 words tip", "example": "max 5 words"}} for UI element "{label}" ({name}){ctx_note}.',
-        json_mode=True, timeout=4.5,
+        json_mode=True, timeout=6.0,
     )
     if raw:
         try:
@@ -185,7 +194,8 @@ async def get_field_guidance(name, label, page_context=""):
                 return FIELD_GUIDE_CACHE[cache_key], "GEMINI_LIVE"
         except Exception:
             pass
-    return {"guide": f"Helpful context for {label}.", "example": "Standard input"}, "OFFLINE_FALLBACK"
+    fb_guide, fb_ex = DEFAULT_FIELD_FALLBACKS.get(name, (f"Enter valid details for {label}.", "Standard input"))
+    return {"guide": fb_guide, "example": fb_ex}, "OFFLINE_FALLBACK"
 
 
 # --- 4. UNIVERSAL ADAPTIVE UI & SAFETY VALIDATOR (NO FIXED IDS) ---
