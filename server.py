@@ -168,21 +168,44 @@ async def warm_field_guides(custom_fields=None, app_title=FORM_TITLE, page_conte
 
 
 DEFAULT_FIELD_FALLBACKS = {
-    "prevPolicy": ("Old policy number to carry over No Claim Bonus.", "POL-98234-OLD"),
-    "idNumber": ("Enter your official government ID number.", "ABCDE1234F"),
-    "pincode": ("6-digit area postal PIN code.", "248001"),
-    "medical": ("Mention past conditions or type None.", "None"),
-    "agree": ("Check to confirm all details are accurate.", "Checked"),
+    "policyType": ("Choose the insurance category that matches your protection goal.", "Health Insurance"),
+    "sumInsured": ("Select your maximum annual coverage amount.", "₹10,00,000"),
+    "tenure": ("Pick how many years this coverage period stays active.", "3 Years"),
+    "startDate": ("Choose the date your policy coverage should begin.", "YYYY-MM-DD (e.g. today)"),
+    "frequency": ("Select your billing schedule; Annual saves 8% automatically.", "Annual (Saves 8%)"),
+    "fullName": ("Enter your full legal name exactly as on PAN or Aadhaar.", "Asha Sharma"),
+    "dob": ("Enter your date of birth for age and eligibility verification.", "1995-05-15"),
+    "gender": ("Select the gender listed on your official government ID.", "Female"),
+    "maritalStatus": ("Select your current marital status (optional for individual plans).", "Married"),
+    "nationality": ("Enter your country of citizenship.", "Indian"),
+    "tobacco": ("Declare any tobacco or alcohol consumption honestly.", "No"),
+    "occupation": ("Select the category that best describes your primary work.", "Salaried Professional"),
+    "income": ("Choose your gross annual income range before deductions.", "₹5L – ₹15L"),
+    "employer": ("Enter your current employer or registered business name.", "Acme Solutions Pvt Ltd"),
+    "medical": ("List any pre-existing conditions or surgeries, or type None.", "None"),
+    "email": ("Enter a valid email address for policy updates and summary.", "asha.sharma@example.com"),
+    "phone": ("Enter your 10-digit mobile number for application updates.", "+91 98765 43210"),
+    "address": ("Provide your flat/house number, building, and street address.", "42 Rajpur Road, Civil Lines"),
+    "cityState": ("Enter your current city and state of residence.", "Dehradun, Uttarakhand"),
+    "pincode": ("Enter your 6-digit residential postal PIN code.", "248001"),
+    "idType": ("Choose the government-issued KYC ID you will verify next.", "PAN Card"),
+    "idNumber": ("Enter your KYC ID number (10-char PAN or 12-digit Aadhaar).", "ABCDE1234F"),
+    "nomineeName": ("Name the beneficiary who should receive claim benefits.", "Rohan Sharma"),
+    "nomineeRelation": ("Select how the nominee is related to you.", "Spouse"),
+    "prevPolicy": ("Optional: enter a prior policy number to carry forward NCB.", "POL-98234-OLD"),
+    "agree": ("Check to confirm all stated details are accurate.", "Checked"),
 }
 
 
-async def get_field_guidance(name, label, page_context=""):
-    cache_key = f"{page_context}:{name}" if page_context else name
+async def get_field_guidance(name, label, page_context="", error_reason=""):
+    safe_err = re.sub(r"[^A-Za-z0-9 _.:/-]", "", str(error_reason or "")).strip()[:64]
+    cache_key = f"{page_context}:{name}:{safe_err}" if (page_context or safe_err) else name
     if cache_key in FIELD_GUIDE_CACHE:
         return FIELD_GUIDE_CACHE[cache_key], "GEMINI_CACHE"
     ctx_note = f" on a '{page_context}' page" if page_context else ""
+    err_note = f" (current validation issue: '{safe_err}')" if safe_err else ""
     raw = await ask_gemini(
-        f'Return JSON {{"guide": "max 10 words tip", "example": "max 5 words"}} for UI element "{label}" ({name}){ctx_note}.',
+        f'Return JSON {{"guide": "max 10 words tip", "example": "max 5 words"}} for UI element "{label}" ({name}){ctx_note}{err_note}.',
         json_mode=True, timeout=6.0,
     )
     if raw:
@@ -194,7 +217,9 @@ async def get_field_guidance(name, label, page_context=""):
                 return FIELD_GUIDE_CACHE[cache_key], "GEMINI_LIVE"
         except Exception:
             pass
-    fb_guide, fb_ex = DEFAULT_FIELD_FALLBACKS.get(name, (f"Enter valid details for {label}.", "Standard input"))
+    fb_guide, fb_ex = DEFAULT_FIELD_FALLBACKS.get(name, (f"Complete the {label} field accurately.", "Verified entry"))
+    if safe_err:
+        fb_guide = f"{fb_guide} ({safe_err})"[:110]
     return {"guide": fb_guide, "example": fb_ex}, "OFFLINE_FALLBACK"
 
 
@@ -211,8 +236,9 @@ def build_wizard_prompt(title=FORM_TITLE, sections=FORM_SECTIONS, form_tag_id="w
     return (
         f"You are AuraGen, an adaptive conversational UI generator for '{html.escape(str(title))}'. Output compact raw HTML only (no markdown fences).\n"
         "- Use AuraGen's design system classes: wizard-box, wizard-callout, wizard-checklist, wizard-actions, btn-primary, btn-ghost, btn-success.\n"
-        "- Root: <div class=\"wizard-box\">...</div> with a warm conversational <h2>, reassuring short <p> tailored to the user's friction point and activeSection/activeField, and <div class=\"wizard-callout\"><strong>...</strong><ul class=\"wizard-checklist\"><li>...</li></ul></div> (2-3 actionable tips, zero PII).\n"
-        f'- One <form id="{form_tag_id}" data-start-section="SECTION"> ({sec_rule}; prefer activeSection if provided) containing {slots_html}, and:\n'
+        "- Analyze frictionFieldLabel, activeField, activeFieldError, missingFieldDetails, incompleteSections, and telemetry (clickErrorRate, cursorVelocity, idleSeconds) to pinpoint the exact cause of confusion while never expecting personal user input values.\n"
+        "- Root: <div class=\"wizard-box\">...</div> with a warm conversational <h2>, a reassuring short <p> specifically addressing the user's friction point, and <div class=\"wizard-callout\"><strong>...</strong><ul class=\"wizard-checklist\"><li>...</li></ul></div> (2-3 actionable tips targeting the bottleneck control/section, zero PII).\n"
+        f'- One <form id="{form_tag_id}" data-start-section="SECTION"> ({sec_rule}; prefer activeSection or frictionSection if provided) containing {slots_html}, and:\n'
         f'<div class="wizard-actions">{btns_html}</div>\n'
         "- Allowed tags ONLY: div, section, form, p, h2, h3, label, button, span, strong, ul, li.\n"
         "- Never use <input>, <select>, <textarea>, <style>, <script>, comments, inline event handlers, or javascript:/data:/vbscript: URLs."
@@ -428,6 +454,38 @@ def save_application_to_db(record):
         conn.close()
 
 
+def compute_telemetry_score(telemetry):
+    """Compute a bounded Cognitive Load Score (0-100) from velocity, hesitation, and click-error rate."""
+    if not isinstance(telemetry, dict):
+        return 0
+    vel = max(0, int(telemetry.get("cursorVelocity") or 0))
+    idle = max(0, int(telemetry.get("idleSeconds") or 0))
+    inter = max(0, int(telemetry.get("interactions") or 0))
+    errs = max(0, int(telemetry.get("clickErrors") or 0))
+    total_clicks = max(0, int(telemetry.get("totalClicks") or 0))
+    switches = max(0, int(telemetry.get("fieldSwitches") or 0))
+    bursts = max(0, int(telemetry.get("erraticBursts") or 0))
+    if "clickErrorRate" in telemetry and telemetry["clickErrorRate"] is not None:
+        try:
+            err_rate = min(1.0, max(0.0, float(telemetry["clickErrorRate"])))
+        except (ValueError, TypeError):
+            err_rate = min(1.0, errs / max(1, total_clicks)) if (total_clicks or errs) else 0.0
+    else:
+        err_rate = min(1.0, errs / max(1, total_clicks)) if (total_clicks or errs) else 0.0
+    vel_factor = 22 if vel > 1400 else min(18, vel // 110)
+    idle_factor = min(30, (idle - 4) * 5) if idle >= 5 else 0
+    raw = (
+        min(24, inter * 3)
+        + (errs * 12)
+        + round(err_rate * 28)
+        + min(18, switches * 3)
+        + (bursts * 12)
+        + idle_factor
+        + vel_factor
+    )
+    return max(0, min(100, int(raw)))
+
+
 def sanitize_dom_context(ctx):
     """Keep only structural UI metadata and non-PII completion/telemetry counts (zero user-entered values)."""
     if not isinstance(ctx, dict):
@@ -436,12 +494,30 @@ def sanitize_dom_context(ctx):
     safe_telemetry = None
     if isinstance(telemetry, dict):
         safe_telemetry = {}
-        for k in ("cursorVelocity", "idleSeconds", "interactions", "clickErrors", "fieldSwitches"):
+        for k in ("cursorVelocity", "idleSeconds", "interactions", "clickErrors", "totalClicks", "fieldSwitches", "erraticBursts"):
             if k in telemetry:
                 try:
                     safe_telemetry[k] = max(0, int(telemetry[k]))
                 except (ValueError, TypeError):
                     pass
+        if "clickErrorRate" in telemetry:
+            try:
+                safe_telemetry["clickErrorRate"] = round(min(1.0, max(0.0, float(telemetry["clickErrorRate"]))), 3)
+            except (ValueError, TypeError):
+                pass
+        elif "clickErrors" in safe_telemetry or "totalClicks" in safe_telemetry:
+            errs = safe_telemetry.get("clickErrors", 0)
+            clicks = safe_telemetry.get("totalClicks", 0)
+            safe_telemetry["clickErrorRate"] = round(min(1.0, errs / max(1, clicks)) if (clicks or errs) else 0.0, 3)
+
+    clean_details = None
+    if isinstance(ctx.get("missingFieldDetails"), list):
+        clean_details = [
+            re.sub(r"[\r\n<>]+", " ", str(s)).strip()[:90]
+            for s in ctx["missingFieldDetails"][:8]
+            if str(s).strip()
+        ] or None
+
     return {
         k: v for k, v in {
             "formId": str(ctx.get("formId", ""))[:40] or None,
@@ -452,9 +528,13 @@ def sanitize_dom_context(ctx):
             "activeSection": str(ctx.get("activeSection", ""))[:40] or None,
             "activeField": str(ctx.get("activeField", ""))[:60] or None,
             "activeFieldLabel": str(ctx.get("activeFieldLabel", ""))[:80] or None,
+            "activeFieldError": re.sub(r"[\r\n<>]+", " ", str(ctx.get("activeFieldError", ""))).strip()[:80] or None,
+            "frictionField": str(ctx.get("frictionField", ""))[:60] or None,
+            "frictionFieldLabel": str(ctx.get("frictionFieldLabel", ""))[:80] or None,
             "completedFieldCount": int(ctx["completedFieldCount"]) if isinstance(ctx.get("completedFieldCount"), int) else None,
             "totalFieldCount": int(ctx["totalFieldCount"]) if isinstance(ctx.get("totalFieldCount"), int) else None,
             "missingFields": [str(s)[:40] for s in ctx["missingFields"][:10]] if isinstance(ctx.get("missingFields"), list) else None,
+            "missingFieldDetails": clean_details,
             "sections": [str(s)[:30] for s in ctx["sections"][:8]] if isinstance(ctx.get("sections"), list) else None,
             "slots": [str(s)[:30] for s in ctx["slots"][:8]] if isinstance(ctx.get("slots"), list) else None,
             "actions": [str(s)[:20] for s in ctx["actions"][:8]] if isinstance(ctx.get("actions"), list) else None,
@@ -550,9 +630,9 @@ async def health():
 
 
 @app.get("/api/field-guidance")
-async def get_field_guidance_endpoint(name: str, label: str = "", page: str = ""):
+async def get_field_guidance_endpoint(name: str, label: str = "", page: str = "", error: str = ""):
     t0 = time.time()
-    guide, source = await get_field_guidance(name, label or FORM_FIELDS.get(name, name), page_context=page)
+    guide, source = await get_field_guidance(name, label or FORM_FIELDS.get(name, name), page_context=page, error_reason=error)
     return {"status": "ok", "fieldName": name, "source": source, "latencyMs": round((time.time() - t0) * 1000, 2), **guide}
 
 
@@ -563,17 +643,24 @@ async def adapt_ui_endpoint(request: Request):
         payload = await request.json()
         if not isinstance(payload, dict):
             return JSONResponse({"status": "error", "message": "Payload must be a JSON object"}, status_code=400)
-        score = max(0, min(100, int(payload.get("cognitiveScore") if payload.get("cognitiveScore") is not None else 70)))
+        ctx = sanitize_dom_context(payload.get("domContext"))
+        raw_score = payload.get("cognitiveScore")
+        if raw_score is not None:
+            score = max(0, min(100, int(raw_score)))
+        elif ctx.get("telemetry"):
+            score = compute_telemetry_score(ctx["telemetry"])
+        else:
+            score = 70
     except Exception:
         return JSONResponse({"status": "error", "message": "Invalid JSON or cognitiveScore"}, status_code=400)
     trigger = str(payload.get("trigger", "hesitation"))[:40]
-    ctx = sanitize_dom_context(payload.get("domContext"))
     t0 = time.time()
     markup, source = await generate_adaptive_ui(trigger, score, ctx)
     return {
         "status": "ok",
         "html": markup,
         "reason": trigger,
+        "cognitiveScore": score,
         "latencyMs": round((time.time() - t0) * 1000, 2),
         "source": source,
         "astVerified": source != "SERVER_SAFE_FALLBACK",
@@ -661,28 +748,43 @@ async def telemetry_ws(ws: WebSocket):
                     name = str(payload.get("fieldName", "")).strip()
                     label = str(payload.get("fieldLabel", FORM_FIELDS.get(name, name))).strip()
                     page = str(payload.get("page", "")).strip()
+                    err_reason = str(payload.get("errorReason", "")).strip()
                     t0 = time.time()
-                    guide, source = await get_field_guidance(name, label, page_context=page)
-                    await ws.send_json({"type": "FIELD_GUIDANCE_RESPONSE", "fieldName": name, "latencyMs": round((time.time() - t0) * 1000, 2), "source": source, **guide})
+                    guide, source = await get_field_guidance(name, label, page_context=page, error_reason=err_reason)
+                    await ws.send_json({"type": "FIELD_GUIDANCE_RESPONSE", "fieldName": name, "errorReason": err_reason, "latencyMs": round((time.time() - t0) * 1000, 2), "source": source, **guide})
                     continue
 
                 events = payload.get("events") if isinstance(payload.get("events"), list) else []
                 trigger = next((e.get("type") for e in events if isinstance(e, dict) and (e.get("type") in TRIGGERS or payload.get("universal"))), None)
                 if not trigger:
                     continue
-                raw_score = payload.get("cognitiveScore")
-                score = max(0, min(100, int(raw_score if raw_score is not None else 0)))
                 safe_ctx = sanitize_dom_context(payload.get("domContext"))
+                raw_score = payload.get("cognitiveScore")
+                score = (
+                    max(0, min(100, int(raw_score)))
+                    if raw_score is not None
+                    else compute_telemetry_score(safe_ctx.get("telemetry", {}))
+                )
                 t0 = time.time()
+                chunk_seq = 0
 
                 async def _stream_chunk(chunk_text):
-                    await ws.send_json({"type": "RENDER_UI_CHUNK", "chunk": chunk_text[:240], "reason": trigger})
+                    nonlocal chunk_seq
+                    chunk_seq += 1
+                    await ws.send_json({
+                        "type": "RENDER_UI_CHUNK",
+                        "chunk": chunk_text[:240],
+                        "seq": chunk_seq,
+                        "elapsedMs": round((time.time() - t0) * 1000, 1),
+                        "reason": trigger,
+                    })
 
                 markup, source = await generate_adaptive_ui(trigger, score, safe_ctx, on_chunk=_stream_chunk)
                 await ws.send_json({
                     "type": "RENDER_UI",
                     "html": markup,
                     "reason": trigger,
+                    "cognitiveScore": score,
                     "latencyMs": round((time.time() - t0) * 1000, 2),
                     "source": source,
                     "astVerified": source != "SERVER_SAFE_FALLBACK",

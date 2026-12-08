@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AuraGen — Self-Healing Proposal Portal</title>
+  <title>AuraGen — Self-Healing Insurance Application</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -226,7 +226,7 @@
     /* Metrics Strip */
     .metrics {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       gap: 14px;
       margin-bottom: 20px;
     }
@@ -255,6 +255,7 @@
     }
     .mi-indigo { background: #eef2ff; color: #4f46e5; }
     .mi-sky { background: #e0f2fe; color: #0284c7; }
+    .mi-rose { background: #ffe4e6; color: #e11d48; }
     .mi-amber { background: #fef3c7; color: #d97706; }
     .mi-emerald { background: #d1fae5; color: #059669; }
     .metric-info { flex: 1; min-width: 0; }
@@ -418,14 +419,8 @@
     }
     input:hover, select:hover { border-color: #cbd5e1; background-color: #ffffff; }
     select {
-      -webkit-appearance: none;
-      -moz-appearance: none;
-      appearance: none;
-      padding-right: 34px;
+      padding-right: 12px;
       cursor: pointer;
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-      background-repeat: no-repeat;
-      background-position: right 10px center;
     }
     input:focus, select:focus {
       background-color: #ffffff;
@@ -458,21 +453,13 @@
     }
     .hint { color: var(--muted); font-size: 12px; }
 
-    /* Inline + Sticky Sidebar Gemini Copilot */
-    .active-field-copilot {
-      margin-top: 8px;
-      padding: 12px 14px;
-      border: 1px solid #c7d2fe;
-      border-radius: 10px;
-      background: #f8faff;
-      animation: slideDown .16s ease-out;
-    }
+    /* Sticky Sidebar Field Assistance */
     .sidebar-copilot.highlight {
       box-shadow: 0 0 0 3px rgba(79, 70, 229, .18), 0 6px 18px rgba(79, 70, 229, .12);
       transition: box-shadow .2s ease;
     }
     .sidebar-copilot {
-      margin-bottom: 18px;
+      margin-bottom: 0;
       padding: 15px 16px;
       border: 1px solid #c7d2fe;
       border-left: 4px solid #4f46e5;
@@ -650,8 +637,13 @@
     .wizard-actions { display: flex; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); flex-wrap: wrap; }
     .wizard-actions button { flex: 1 1 140px; }
 
-    /* Sticky Telemetry Rail */
+    /* Sticky Field Assistance Rail & Demo Session Activity */
     .telemetry-card { position: sticky; top: 18px; }
+    .eval-log-wrap {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid #f1f5f9;
+    }
     .log-label {
       font-size: 11px;
       font-weight: 700;
@@ -661,7 +653,7 @@
       margin: 0 0 8px;
     }
     .log-box {
-      height: 230px;
+      height: 165px;
       overflow-y: auto;
       padding: 12px 14px;
       border-radius: 12px;
@@ -757,6 +749,27 @@
     .pill-label { color: var(--muted); font-weight: 600; }
     .score-high { color: var(--danger); }
     .assist-desc { font-size: 13px; color: var(--ink-2); margin: 0 0 20px; }
+    .stream-status-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid #c7d2fe;
+      font-size: 12px;
+      font-weight: 600;
+      animation: fadeIn .18s ease-out;
+    }
+    .wizard-section .field.friction-focus input,
+    .wizard-section .field.friction-focus select,
+    .wizard-section .consent-row.friction-focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(79, 70, 229, .18);
+      transition: box-shadow .25s ease, border-color .25s ease;
+    }
     .assist-actions, .confirm-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
     .assist-actions button, .confirm-actions button { flex: 1 1 160px; }
 
@@ -798,6 +811,7 @@
       .main-grid { grid-template-columns: 1fr; }
       .telemetry-card { position: static; }
       .metrics { grid-template-columns: repeat(2, 1fr); }
+      .metrics .metric:last-child { grid-column: 1 / -1; }
     }
     @media (max-width: 640px) {
       .page { padding: 14px 14px 48px; }
@@ -813,7 +827,7 @@
         <div class="logo" aria-hidden="true">AG</div>
         <div>
           <h1>AuraGen</h1>
-          <p> Insurance proposal application</p>
+          <p>Self-healing insurance application</p>
         </div>
       </div>
       <div class="badges">
@@ -837,6 +851,10 @@
           <button type="button" class="btn-ghost" id="btnRestore">Reset</button>
         </div>
       </div>
+      <div class="eval-log-wrap" id="sessionActivityWrap" hidden>
+        <p class="log-label">Session Activity</p>
+        <div class="log-box" id="logBox" role="log" aria-live="polite" aria-relevant="additions"></div>
+      </div>
     </section>
 
     <section class="metrics" aria-label="Session Overview">
@@ -851,6 +869,12 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
         </div>
         <div class="metric-info"><small>Form Interactions</small><strong id="mClicks">0</strong></div>
+      </div>
+      <div class="metric">
+        <div class="metric-icon mi-rose" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        </div>
+        <div class="metric-info"><small>Click-Error Rate</small><strong id="mErrorRate">0%</strong></div>
       </div>
       <div class="metric">
         <div class="metric-icon mi-amber" aria-hidden="true">
@@ -873,10 +897,10 @@
 
     <div class="main-grid">
       <section class="card" id="workspaceCard" aria-labelledby="formTitle">
+        <div id="streamStatusBar" class="stream-status-bar" hidden aria-live="polite"></div>
         <div id="complexView">
-          <p class="eyebrow">Insurance Application</p>
-          <h2 id="formTitle">Proposal &amp; Underwriting Form</h2>
-          <p class="desc">Complete the five sections below to receive your preliminary quote.</p>
+          <h2 id="formTitle">Insurance Application Form</h2>
+          <p class="desc">Complete the five sections below to get your instant quote summary.</p>
 
           <nav class="section-nav" id="sectionNav" aria-label="Application sections">
             <button type="button" class="sec-pill active" data-jump="policy">01 Policy</button>
@@ -1052,9 +1076,6 @@
         <div id="sidebarFieldGuide" class="sidebar-copilot">
           <div class="sidebar-copilot-empty">Select any field to see a helpful tip and example.</div>
         </div>
-
-        <p class="log-label">Session Activity</p>
-        <div class="log-box" id="logBox" role="log" aria-live="polite" aria-relevant="additions"></div>
       </aside>
     </div>
 
@@ -1097,12 +1118,12 @@
       <div class="confirm-modal">
         <div class="confirm-header">
           <div class="confirm-badge">✓</div>
-          <h3 id="confirmTitle">Proposal Reviewed</h3>
+          <h3 id="confirmTitle">Application Reviewed</h3>
           <p>Preliminary quote and eligibility summary.</p>
         </div>
         <div class="confirm-grid" id="confirmSummary"></div>
         <div class="confirm-actions">
-          <button type="button" class="btn-primary" id="btnDownloadReceipt">Download Summary (JSON)</button>
+          <button type="button" class="btn-primary" id="btnDownloadReceipt">Download Summary (PDF)</button>
           <button type="button" class="btn-ghost" id="btnCloseConfirm">Close</button>
         </div>
       </div>
@@ -1119,18 +1140,48 @@
     const allowedTags = new Set(["DIV", "SECTION", "FORM", "P", "H2", "H3", "LABEL", "INPUT", "SELECT", "OPTION", "BUTTON", "SPAN", "STRONG", "UL", "LI"]);
     const allowedAttrs = new Set(["class", "id", "type", "value", "placeholder", "for", "selected", "data-action", "data-start-section", "data-target"]);
     const editedFields = new WeakSet();
+    const attemptedErrorFields = new Set();
     const clientFieldCache = new Map();
+    const CLIENT_FIELD_TIPS = {
+      policyType: { guide: "Choose the insurance category that matches your protection goal.", example: "Health Insurance" },
+      sumInsured: { guide: "Select your maximum annual coverage amount.", example: "₹10,00,000" },
+      tenure: { guide: "Pick how many years this coverage period stays active.", example: "3 Years" },
+      startDate: { guide: "Choose the date your policy coverage should begin.", example: "YYYY-MM-DD" },
+      frequency: { guide: "Select your billing schedule; Annual saves 8% automatically.", example: "Annual (Saves 8%)" },
+      fullName: { guide: "Enter your full legal name exactly as on PAN or Aadhaar.", example: "Asha Sharma" },
+      dob: { guide: "Enter your date of birth for age and eligibility verification.", example: "1995-05-15" },
+      gender: { guide: "Select the gender listed on your official government ID.", example: "Female" },
+      maritalStatus: { guide: "Select your current marital status (optional for individual plans).", example: "Married" },
+      nationality: { guide: "Enter your country of citizenship.", example: "Indian" },
+      tobacco: { guide: "Declare any tobacco or alcohol consumption honestly.", example: "No" },
+      occupation: { guide: "Select the category that best describes your primary work.", example: "Salaried Professional" },
+      income: { guide: "Choose your gross annual income range before deductions.", example: "₹5L – ₹15L" },
+      employer: { guide: "Enter your current employer or registered business name.", example: "Acme Solutions Pvt Ltd" },
+      medical: { guide: "List any pre-existing conditions or surgeries, or type None.", example: "None" },
+      email: { guide: "Enter a valid email address for policy updates and summary.", example: "asha.sharma@example.com" },
+      phone: { guide: "Enter your 10-digit mobile number for application updates.", example: "+91 98765 43210" },
+      address: { guide: "Provide your flat/house number, building, and street address.", example: "42 Rajpur Road, Civil Lines" },
+      cityState: { guide: "Enter your current city and state of residence.", example: "Dehradun, Uttarakhand" },
+      pincode: { guide: "Enter your 6-digit residential postal PIN code.", example: "248001" },
+      idType: { guide: "Choose the government-issued KYC ID you will verify next.", example: "PAN Card" },
+      idNumber: { guide: "Enter your KYC ID number (10-char PAN or 12-digit Aadhaar).", example: "ABCDE1234F" },
+      nomineeName: { guide: "Name the beneficiary who should receive claim benefits.", example: "Rohan Sharma" },
+      nomineeRelation: { guide: "Select how the nominee is related to you.", example: "Spouse" },
+      prevPolicy: { guide: "Optional: enter a prior policy number to carry forward NCB.", example: "POL-98234-OLD" },
+      agree: { guide: "Check to confirm all stated details are accurate.", example: "Checked" }
+    };
 
     let moves = 0, interactions = 0, score = 0;
     let lastActivityTime = Date.now();
     let hasInteracted = false, isSimplified = false, isTransitioning = false, hesitationTriggered = false;
     let demoPauseArmed = false, rapidClickTimes = [], sameControlClicks = { field: null, count: 0, lastAt: 0 };
-    let currentStep = 0, submitTimes = [], ws = null, pendingTimer = null;
-    let lastMousePos = null, lastMouseTime = null, lastMoveDelta = null, cursorVelocity = 0, clickErrors = 0;
-    let fieldSwitches = 0, lastFocusedField = null, erraticBurstTimes = [];
-    let pendingWizardMarkup = null, pendingWizardReason = "", pendingWizardSource = "", pendingWizardLatency = null, pendingWizardAstVerified = true;
+    let currentStep = 0, lastStepIndex = 0, submitTimes = [], ws = null, pendingTimer = null;
+    let lastMousePos = null, lastMouseTime = null, lastMoveDelta = null, cursorVelocity = 0, clickErrors = 0, totalClicks = 0;
+    let fieldSwitches = 0, lastFocusedField = null, erraticBurstTimes = [], fieldFrictionCounts = Object.create(null);
+    let pendingWizardMarkup = null, pendingWizardReason = "", pendingWizardSource = "", pendingWizardLatency = null, pendingWizardAstVerified = true, pendingFrictionField = "";
+    let streamBuffer = "", streamChunks = 0, streamStartAt = 0;
     let isWaitingUserAcceptance = false, snoozeUntil = 0, lastSubmittedRecord = null;
-    let currentActiveFieldName = null, isSubmitting = false, wsWasLost = false;
+    let currentActiveFieldName = null, currentActiveErrorReason = "", isSubmitting = false, wsWasLost = false;
 
     const STEP_CONVO_PROMPTS = {
       policy: "Step 1 of 5 — Let's start with your coverage plan, sum insured, and billing cycle.",
@@ -1211,36 +1262,24 @@
       syncSidebarGuide(fieldLabel, guide, example);
     }
 
+    function getCopilotErrorReason(control, fieldName) {
+      if (!control || !control.validity || control.validity.valid) return "";
+      const hasTyped = String(control.value || "").trim() !== "";
+      if (hasTyped || attemptedErrorFields.has(fieldName)) {
+        return getValidityIssueLabel(control);
+      }
+      return "";
+    }
+
     function activateFieldCopilot(control, fieldName, fieldLabel) {
       if (!control) return;
-      if (currentActiveFieldName === fieldName && (control.tagName === "SELECT" || document.getElementById(`copilot-${fieldName}`))) {
+      const errorReason = getCopilotErrorReason(control, fieldName);
+      if (currentActiveFieldName === fieldName && currentActiveErrorReason === errorReason) {
         return;
       }
       currentActiveFieldName = fieldName;
-      document.querySelectorAll(".active-field-copilot").forEach(el => el.remove());
+      currentActiveErrorReason = errorReason;
 
-      let copilot = null;
-      if (control.tagName !== "SELECT") {
-        const parent = control.closest(".field") || control.closest(".consent-row") || control.parentElement;
-        if (parent) {
-          copilot = document.createElement("div");
-          copilot.className = "active-field-copilot";
-          copilot.id = `copilot-${fieldName}`;
-          copilot.dataset.label = fieldLabel;
-          copilot.innerHTML = `
-            <div class="copilot-header" style="margin-bottom:6px;padding-bottom:6px;">
-              <strong style="font-size:12px;color:var(--ink);">${escapeHtml(fieldLabel)}</strong>
-            </div>
-            <div class="copilot-body">
-              <div class="copilot-loading">
-                <span class="copilot-spinner"></span>
-                <span>Loading tip...</span>
-              </div>
-            </div>
-          `;
-          parent.append(copilot);
-        }
-      }
       const sidebarEl = $("sidebarFieldGuide");
       if (sidebarEl) {
         sidebarEl.dataset.label = fieldLabel;
@@ -1249,43 +1288,84 @@
       }
       syncSidebarGuide(fieldLabel, null, null);
 
-      if (clientFieldCache.has(fieldName)) {
-        const cached = clientFieldCache.get(fieldName);
-        if (copilot) renderCopilotContent(copilot, fieldLabel, cached.guide, cached.example);
-        else syncSidebarGuide(fieldLabel, cached.guide, cached.example);
+      const cacheKey = errorReason ? `${fieldName}:${errorReason}` : fieldName;
+      if (clientFieldCache.has(cacheKey)) {
+        const cached = clientFieldCache.get(cacheKey);
+        syncSidebarGuide(fieldLabel, cached.guide, cached.example);
         return;
       }
 
       const applyFallback = () => {
-        if (!clientFieldCache.has(fieldName) && currentActiveFieldName === fieldName) {
-          const fallback = { guide: `Provide accurate details for ${fieldLabel}.`, example: "Standard entry" };
-          if (copilot) renderCopilotContent(copilot, fieldLabel, fallback.guide, fallback.example);
-          else syncSidebarGuide(fieldLabel, fallback.guide, fallback.example);
+        if (!clientFieldCache.has(cacheKey) && currentActiveFieldName === fieldName) {
+          const tip = CLIENT_FIELD_TIPS[fieldName] || { guide: `Complete ${fieldLabel} accurately.`, example: "Verified entry" };
+          const fallback = {
+            guide: errorReason ? `${tip.guide} (${errorReason})` : tip.guide,
+            example: tip.example
+          };
+          syncSidebarGuide(fieldLabel, fallback.guide, fallback.example);
         }
       };
 
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "FIELD_GUIDANCE_REQUEST", fieldName, fieldLabel }));
+        ws.send(JSON.stringify({ type: "FIELD_GUIDANCE_REQUEST", fieldName, fieldLabel, errorReason }));
         setTimeout(applyFallback, 5500);
       } else {
-        fetch(`/api/field-guidance?name=${encodeURIComponent(fieldName)}&label=${encodeURIComponent(fieldLabel)}`)
+        fetch(`/api/field-guidance?name=${encodeURIComponent(fieldName)}&label=${encodeURIComponent(fieldLabel)}&error=${encodeURIComponent(errorReason)}`)
           .then(res => res.json())
           .then(data => {
             if (data.status === "ok") {
               const guide = data.guide || data.what;
               const example = data.example || data.how;
               if (data.source && data.source !== "OFFLINE_FALLBACK") {
-                clientFieldCache.set(fieldName, { guide, example });
+                clientFieldCache.set(cacheKey, { guide, example });
               }
               if (currentActiveFieldName === fieldName) {
-                if (copilot) renderCopilotContent(copilot, fieldLabel, guide, example);
-                else syncSidebarGuide(fieldLabel, guide, example);
+                syncSidebarGuide(fieldLabel, guide, example);
                 log(`Loaded guidance for ${fieldLabel}.`);
               }
             }
           })
           .catch(applyFallback);
       }
+    }
+
+    function getClickErrorRate() {
+      if (totalClicks <= 0) return clickErrors > 0 ? 1 : 0;
+      return Math.min(1, Number((clickErrors / totalClicks).toFixed(3)));
+    }
+
+    function updateErrorRateDisplay() {
+      const el = $("mErrorRate");
+      if (el) el.textContent = `${Math.round(getClickErrorRate() * 100)}%`;
+    }
+
+    function getValidityIssueLabel(control) {
+      if (!control || !control.validity || control.validity.valid) return "";
+      if (control.validity.valueMissing) return "Required field incomplete";
+      if (control.validity.typeMismatch) return "Invalid email or format";
+      if (control.validity.patternMismatch) return "Pattern or length mismatch";
+      if (control.validity.rangeUnderflow || control.validity.rangeOverflow) return "Value outside valid range";
+      return "Validation check failed";
+    }
+
+    function bumpFieldFriction(fieldName, amount = 1) {
+      if (!fieldName) return;
+      fieldFrictionCounts[fieldName] = (fieldFrictionCounts[fieldName] || 0) + amount;
+    }
+
+    function getPrimaryFrictionField() {
+      let bestName = "";
+      let bestCount = 0;
+      for (const [name, cnt] of Object.entries(fieldFrictionCounts)) {
+        if (cnt > bestCount) {
+          bestCount = cnt;
+          bestName = name;
+        }
+      }
+      if (bestName) return bestName;
+      if (currentActiveFieldName) return currentActiveFieldName;
+      const firstInv = Array.from(formArea.querySelectorAll("input,select")).find(c => c.validity && !c.validity.valid);
+      return firstInv ? (firstInv.name || firstInv.id || "") : "";
     }
 
     function getReadableLabel(control, fallbackName) {
@@ -1297,7 +1377,7 @@
 
     function log(message) {
       const box = $("logBox");
-      if (!box) return;
+      if (!box || !message) return;
       const line = document.createElement("div");
       line.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
       box.prepend(line);
@@ -1404,7 +1484,19 @@
               log(`Guided Step ${index + 1}: Selected ${fieldLabel}.`);
             });
           } else if (control.type !== "checkbox") {
-            control.addEventListener("change", () => log(`Guided Step ${index + 1}: Updated ${fieldLabel}.`));
+            control.addEventListener("input", () => {
+              if (control.validity?.valid) attemptedErrorFields.delete(name);
+              if (currentActiveFieldName === name && getCopilotErrorReason(control, name) !== currentActiveErrorReason) {
+                onActivate();
+              }
+            });
+            control.addEventListener("change", () => {
+              if (control.validity?.valid) attemptedErrorFields.delete(name);
+              if (currentActiveFieldName === name && getCopilotErrorReason(control, name) !== currentActiveErrorReason) {
+                onActivate();
+              }
+              log(`Guided Step ${index + 1}: Updated ${fieldLabel}.`);
+            });
           }
         }
         const consentControl = step.querySelector('input[type="checkbox"]');
@@ -1421,15 +1513,23 @@
       root._wizardSteps = steps;
       root._wizardForm = wizardForm;
       const startName = wizardForm.dataset.startSection;
-      const startIndex = startName ? sections.findIndex(s => s.dataset.section === startName) : 0;
+      let startIndex = startName ? sections.findIndex(s => s.dataset.section === startName) : -1;
+      if (startIndex < 0 && pendingFrictionField) {
+        const matchSec = sections.findIndex(sec => Boolean(sec.querySelector(`[name="${pendingFrictionField}"], [id="${pendingFrictionField}"]`)));
+        if (matchSec >= 0) startIndex = matchSec;
+      }
       currentStep = startIndex >= 0 ? startIndex : 0;
-      showStep(root, currentStep);
+      lastStepIndex = currentStep;
+      showStep(root, currentStep, 0);
     }
 
-    function showStep(root, index) {
+    function showStep(root, index, direction = null) {
       const steps = root._wizardSteps;
       if (!steps || !steps.length) return;
+      const prevStep = currentStep;
       currentStep = Math.max(0, Math.min(steps.length - 1, index));
+      const moveDir = direction !== null ? direction : (currentStep - prevStep);
+      lastStepIndex = currentStep;
       steps.forEach((step, idx) => { step.hidden = idx !== currentStep; });
       root.querySelector('[data-action="previous"]').hidden = currentStep === 0;
       root.querySelector('[data-action="next"]').hidden = currentStep === steps.length - 1;
@@ -1463,18 +1563,26 @@
       }
 
       if (steps[currentStep].animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const shiftX = moveDir < 0 ? -16 : (moveDir > 0 ? 16 : 0);
         steps[currentStep].animate(
-          [{ opacity: 0.4, transform: "translateX(8px)" }, { opacity: 1, transform: "translateX(0)" }],
-          { duration: 180, easing: "ease-out" }
+          [{ opacity: 0.25, transform: `translateX(${shiftX}px) scale(0.992)` }, { opacity: 1, transform: "translateX(0) scale(1)" }],
+          { duration: 220, easing: "cubic-bezier(0.16, 1, 0.3, 1)" }
         );
       }
 
-      const firstControl = steps[currentStep].querySelector("input,select");
-      if (firstControl) {
-        const name = firstControl.dataset.field || firstControl.name || firstControl.id;
-        const originalId = firstControl.id.replace(/^wizard-/, "");
-        const label = steps[currentStep].querySelector(`label[for="${firstControl.id}"]`) || steps[currentStep].querySelector(`label[for="${originalId}"]`);
-        activateFieldCopilot(firstControl, name, label ? label.textContent.replace("*", "").trim() : name);
+      root.querySelectorAll(".friction-focus").forEach(el => el.classList.remove("friction-focus"));
+      const targetControl = (pendingFrictionField && steps[currentStep].querySelector(`[data-field="${pendingFrictionField}"]`))
+        || steps[currentStep].querySelector("input,select");
+      if (targetControl) {
+        const wrap = targetControl.closest(".field") || targetControl.closest(".consent-row");
+        if (pendingFrictionField && wrap && (targetControl.dataset.field === pendingFrictionField)) {
+          wrap.classList.add("friction-focus");
+          setTimeout(() => wrap.classList.remove("friction-focus"), 2400);
+        }
+        const name = targetControl.dataset.field || targetControl.name || targetControl.id;
+        const originalId = targetControl.id.replace(/^wizard-/, "");
+        const label = steps[currentStep].querySelector(`label[for="${targetControl.id}"]`) || steps[currentStep].querySelector(`label[for="${originalId}"]`);
+        activateFieldCopilot(targetControl, name, label ? label.textContent.replace("*", "").trim() : name);
       }
     }
 
@@ -1483,8 +1591,22 @@
       if (status) status.textContent = message;
     }
 
+    function resetStreamStatus() {
+      streamBuffer = "";
+      streamChunks = 0;
+      streamStartAt = 0;
+      if ($("streamStatusBar")) {
+        $("streamStatusBar").hidden = true;
+        $("streamStatusBar").textContent = "";
+      }
+    }
+
     function renderSimplified(markup, reason, source, latencyMs = null, astVerified = true) {
       if (isSimplified) return;
+      resetStreamStatus();
+      syncSidebarGuide(null);
+      currentActiveFieldName = null;
+      currentActiveErrorReason = "";
       const generatedWizard = validateAndGetWizard(markup);
       const isClientFallback = !generatedWizard;
       const wizard = generatedWizard || validateAndGetWizard(createBackupShell());
@@ -1496,31 +1618,18 @@
       const isGeminiShell = effectiveSource === "GEMINI_STREAM" || effectiveSource === "CACHE_HIT" || effectiveSource === "GEMINI_LIVE";
       const provenanceText = isGeminiShell ? "Gemini Guided Shell" : "Offline Safe Shell";
 
-      // Preserve Gemini's generated headings/callouts; only add a default header if absent
+      // Preserve LLM headings/callouts; add one clean conversational header if absent
       if (!wizard.querySelector("h2")) {
         const banner = document.createElement("div");
         banner.className = "guided-banner";
         banner.innerHTML = `
           <div class="guided-banner-top">
-            <strong class="guided-title">Guided Proposal</strong>
-            <span class="guided-trust-badge">Private Guided Mode</span>
+            <strong class="guided-title">Guided Application</strong>
           </div>
-          <p class="guided-caption">Step-by-step help. Your entered details stay in this browser.</p>
+          <p class="guided-caption">Step-by-step guidance. Your entered details stay preserved locally.</p>
         `;
         wizard.prepend(banner);
       }
-
-      const metaBar = document.createElement("div");
-      metaBar.className = "wizard-meta-bar";
-      const latText = latencyMs != null ? `${Math.round(latencyMs)} ms` : "Instant";
-      metaBar.innerHTML = `
-        <div class="wizard-meta-badges">
-          <span class="provenance-badge ${isGeminiShell ? "provenance-gemini" : "provenance-fallback"}">${escapeHtml(provenanceText)}</span>
-          <span class="ast-badge">${astVerified ? "AST Verified" : "Safe Fallback"}</span>
-        </div>
-        <span style="color:var(--muted);font-weight:600;">Redesign: ${escapeHtml(latText)} · Data preserved locally</span>
-      `;
-      wizard.prepend(metaBar);
 
       isTransitioning = true;
       morph(() => {
@@ -1551,6 +1660,7 @@
       document.querySelectorAll(".active-field-copilot").forEach(el => el.remove());
       syncSidebarGuide(null);
       currentActiveFieldName = null;
+      currentActiveErrorReason = "";
       syncWizardToForm();
       isTransitioning = true;
       morph(() => {
@@ -1575,12 +1685,15 @@
       hasInteracted = false; hesitationTriggered = false; demoPauseArmed = false;
       rapidClickTimes = []; sameControlClicks = { field: null, count: 0, lastAt: 0 };
       lastActivityTime = Date.now(); lastMousePos = null; lastMouseTime = null; lastMoveDelta = null;
-      cursorVelocity = 0; clickErrors = 0; fieldSwitches = 0; lastFocusedField = null; erraticBurstTimes = [];
-      pendingWizardMarkup = null; pendingWizardLatency = null; pendingWizardAstVerified = true;
+      cursorVelocity = 0; clickErrors = 0; totalClicks = 0; fieldSwitches = 0; lastFocusedField = null;
+      erraticBurstTimes = []; fieldFrictionCounts = Object.create(null); attemptedErrorFields.clear();
+      pendingWizardMarkup = null; pendingWizardLatency = null; pendingWizardAstVerified = true; pendingFrictionField = "";
       isWaitingUserAcceptance = false;
+      resetStreamStatus();
       if ($("assistModal")) $("assistModal").hidden = true;
       $("mMoves").textContent = "0 px/s";
       $("mClicks").textContent = "0";
+      updateErrorRateDisplay();
       $("mIdle").textContent = "0 sec";
       setScore(0);
     }
@@ -1589,10 +1702,12 @@
       const idleSeconds = Math.floor((Date.now() - lastActivityTime) / 1000);
       const velocityFactor = cursorVelocity > 1400 ? 22 : Math.min(18, Math.floor(cursorVelocity / 110));
       const idleFactor = hasInteracted && idleSeconds >= 5 ? Math.min(30, (idleSeconds - 4) * 5) : 0;
+      const errorRateFactor = Math.round(getClickErrorRate() * 28);
       const frictionLoad =
-        Math.min(28, interactions * 3) +
-        (clickErrors * 14) +
-        Math.min(20, fieldSwitches * 3) +
+        Math.min(24, interactions * 3) +
+        (clickErrors * 12) +
+        errorRateFactor +
+        Math.min(18, fieldSwitches * 3) +
         (erraticBurstTimes.length * 12) +
         idleFactor +
         velocityFactor;
@@ -1606,29 +1721,43 @@
         || "policy";
       const allControls = Array.from(formArea.querySelectorAll("input,select"));
       const completedFieldCount = allControls.filter(c => c.type === "checkbox" ? c.checked : String(c.value || "").trim() !== "").length;
-      const missingFields = allControls
-        .filter(c => c.validity && !c.validity.valid)
-        .slice(0, 10)
-        .map(c => c.name || c.id);
+      const invalidControls = allControls.filter(c => c.validity && !c.validity.valid);
+      const missingFields = invalidControls.slice(0, 10).map(c => c.name || c.id);
+      const missingFieldDetails = invalidControls.slice(0, 8).map(c => {
+        const fname = c.name || c.id;
+        return `${getReadableLabel(c, fname)}: ${getValidityIssueLabel(c)}`;
+      });
       const incompleteSections = sections
         .filter(sec => Array.from(sec.querySelectorAll("input,select")).some(c => c.validity && !c.validity.valid))
         .map(sec => sec.dataset.section);
       const activeLabelEl = activeEl?.id ? formArea.querySelector(`label[for="${activeEl.id}"]`) : null;
+      const frictionField = getPrimaryFrictionField();
+      const frictionEl = frictionField ? formArea.querySelector(`[name="${frictionField}"], [id="${frictionField}"]`) : null;
+      const frictionFieldLabel = frictionEl ? getReadableLabel(frictionEl, frictionField) : "";
+      const activeFieldError = getValidityIssueLabel(activeEl);
+      pendingFrictionField = frictionField;
       return {
         formId: "insurance-proposal-v1",
         activeSection,
         activeField: currentActiveFieldName || "",
         activeFieldLabel: activeLabelEl ? activeLabelEl.textContent.replace("*", "").trim() : "",
+        activeFieldError,
+        frictionField,
+        frictionFieldLabel,
         completedFieldCount,
         totalFieldCount: allControls.length,
         missingFields,
+        missingFieldDetails,
         incompleteSections,
         telemetry: {
           cursorVelocity,
           idleSeconds: Math.floor((Date.now() - lastActivityTime) / 1000),
           interactions,
           clickErrors,
+          totalClicks,
+          clickErrorRate: getClickErrorRate(),
           fieldSwitches,
+          erraticBursts: erraticBurstTimes.length,
         },
       };
     }
@@ -1638,19 +1767,26 @@
       const usePopup = $("chkUsePopup") ? $("chkUsePopup").checked : true;
       const wsOpen = ws && ws.readyState === WebSocket.OPEN;
       pendingWizardMarkup = null;
+      resetStreamStatus();
+      streamStartAt = performance.now();
+      const nonPiiCtx = getNonPiiContext();
       if (usePopup) {
         isWaitingUserAcceptance = true;
         pendingWizardReason = reason;
-        $("assistReason").textContent = reason;
+        $("assistReason").textContent = nonPiiCtx.frictionFieldLabel ? `${reason} · Focus: ${nonPiiCtx.frictionFieldLabel}` : reason;
         $("assistScore").textContent = `${score} / 100`;
         $("assistModal").hidden = false;
       } else {
         isTransitioning = true;
+        if (wsOpen && $("streamStatusBar")) {
+          $("streamStatusBar").hidden = false;
+          $("streamStatusBar").innerHTML = `<span class="copilot-spinner"></span><span>Streaming adaptive UI layout...</span>`;
+        }
       }
       log(`Friction detected: ${reason}.`);
       if (wsOpen) {
         try {
-          ws.send(JSON.stringify({ events: [{ type }], cognitiveScore: score, domContext: getNonPiiContext() }));
+          ws.send(JSON.stringify({ events: [{ type }], cognitiveScore: score, domContext: nonPiiCtx }));
           log("Preparing guided step-by-step view.");
         } catch (err) {
           log(`Connection error (${err.message}).`);
@@ -1667,7 +1803,7 @@
               isTransitioning = false;
               renderSimplified(createBackupShell(), reason, "CLIENT_SAFE_FALLBACK", null, true);
             }
-          }, 2500);
+          }, 1850);
         }
       }
     }
@@ -1742,10 +1878,106 @@
       $("confirmModal").hidden = false;
     }
 
+    function toPdfText(str) {
+      return String(str == null ? "" : str)
+        .replace(/₹/g, "INR ")
+        .replace(/[–—]/g, "-")
+        .replace(/[^\x20-\x7E]/g, " ")
+        .replace(/\\/g, "\\\\")
+        .replace(/\(/g, "\\(")
+        .replace(/\)/g, "\\)");
+    }
+
+    function wrapPdfText(text, maxChars = 76) {
+      const words = String(text || "").split(/\s+/).filter(Boolean);
+      const lines = [];
+      let line = "";
+      for (const word of words) {
+        if (!line) line = word;
+        else if (line.length + 1 + word.length <= maxChars) line += " " + word;
+        else { lines.push(line); line = word; }
+      }
+      if (line) lines.push(line);
+      return lines.length ? lines : [""];
+    }
+
+    function buildReceiptPdfBlob(record) {
+      const ap = record.applicant || {};
+      const cov = record.coverage || {};
+      const uw = record.underwriting || record.review || {};
+      const rows = [
+        ["TITLE", "AuraGen - Insurance Application Receipt"],
+        ["META", `Application ID: ${record.applicationId || "-"}  |  Submitted: ${String(record.submittedAt || "").slice(0, 19).replace("T", " ")}`],
+        ["RULE", ""],
+        ["HEAD", "Applicant & Nominee Details"],
+        ["KV", `Full Legal Name: ${ap.fullName || "-"}`],
+        ["KV", `Date of Birth / Gender: ${ap.dob || "-"}  |  ${ap.gender || "-"}`],
+        ["KV", `Email / Phone: ${ap.email || "-"}  |  ${ap.phone || "-"}`],
+        ["KV", `Location / PIN: ${ap.cityState || "-"}  |  PIN ${ap.pincode || "-"}`],
+        ["KV", `KYC Document: ${ap.idType || "-"} (${ap.idNumber || "-"})`],
+        ["KV", `Nominee: ${ap.nomineeName || "-"} (${ap.nomineeRelation || "-"})`],
+        ["RULE", ""],
+        ["HEAD", "Coverage & Quote Summary"],
+        ["KV", `Insurance Type: ${cov.policyType || "-"}  |  Sum Insured: ${cov.sumInsured || "-"}`],
+        ["KV", `Tenure & Billing: ${cov.tenure || "-"}  |  ${cov.frequency || "-"}  |  Start: ${cov.startDate || "-"}`],
+        ["KV", `Risk Tier: ${uw.riskTier || "-"}`],
+        ["KV", `Total Payable (incl. 18% GST): INR ${Number(uw.totalPayable || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
+      ];
+      if (uw.underwritingNote) {
+        rows.push(["RULE", ""]);
+        rows.push(["HEAD", "Assessment Note"]);
+        for (const wrapped of wrapPdfText(uw.underwritingNote, 82)) rows.push(["KV", wrapped]);
+      }
+
+      const ops = [];
+      let y = 795;
+      for (const [kind, text] of rows) {
+        if (y < 60) break;
+        if (kind === "TITLE") {
+          ops.push(`BT /F2 17 Tf 48 ${y} Td (${toPdfText(text)}) Tj ET`);
+          y -= 22;
+        } else if (kind === "META") {
+          ops.push(`BT /F1 10 Tf 48 ${y} Td (${toPdfText(text)}) Tj ET`);
+          y -= 16;
+        } else if (kind === "RULE") {
+          ops.push(`0.75 w 0.78 0.82 0.88 RG 48 ${y} m 547 ${y} l S 0 0 0 RG`);
+          y -= 18;
+        } else if (kind === "HEAD") {
+          ops.push(`BT /F2 12 Tf 48 ${y} Td (${toPdfText(text)}) Tj ET`);
+          y -= 18;
+        } else {
+          ops.push(`BT /F1 10.5 Tf 54 ${y} Td (${toPdfText(text)}) Tj ET`);
+          y -= 16;
+        }
+      }
+      const stream = ops.join("\n");
+      const objs = [
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >> endobj\n",
+        "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+        "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj\n",
+        `6 0 obj << /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`,
+      ];
+      let pdf = "%PDF-1.4\n";
+      const offsets = [0];
+      for (const obj of objs) {
+        offsets.push(pdf.length);
+        pdf += obj;
+      }
+      const xrefStart = pdf.length;
+      pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i < offsets.length; i++) {
+        pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+      }
+      pdf += `trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+      return new Blob([pdf], { type: "application/pdf" });
+    }
+
     $("btnDownloadReceipt").addEventListener("click", () => {
       if (!lastSubmittedRecord) return;
-      const filename = `${lastSubmittedRecord.applicationId}-Receipt.json`;
-      const blob = new Blob([JSON.stringify(lastSubmittedRecord, null, 2)], { type: "application/json" });
+      const filename = `${lastSubmittedRecord.applicationId}-Receipt.pdf`;
+      const blob = buildReceiptPdfBlob(lastSubmittedRecord);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -1825,8 +2057,9 @@
           if (response.type === "FIELD_GUIDANCE_RESPONSE") {
             const guide = response.guide || response.what;
             const example = response.example || response.how;
+            const errPart = response.errorReason ? String(response.errorReason) : "";
             if (response.source && response.source !== "OFFLINE_FALLBACK") {
-              clientFieldCache.set(response.fieldName, { guide, example });
+              clientFieldCache.set(errPart ? `${response.fieldName}:${errPart}` : response.fieldName, { guide, example });
             }
             const activeEl = document.getElementById(`copilot-${response.fieldName}`);
             const sidebarEl = $("sidebarFieldGuide");
@@ -1839,6 +2072,14 @@
             return;
           }
           if (response.type === "RENDER_UI_CHUNK") {
+            streamChunks += 1;
+            if (typeof response.chunk === "string") streamBuffer += response.chunk;
+            const elapsed = response.elapsedMs != null ? Math.round(Number(response.elapsedMs)) : Math.round(performance.now() - (streamStartAt || performance.now()));
+            const msg = `Streaming adaptive UI tokens (${streamChunks} chunk${streamChunks === 1 ? "" : "s"} · ${elapsed} ms)...`;
+            if (isTransitioning && $("streamStatusBar")) {
+              $("streamStatusBar").hidden = false;
+              $("streamStatusBar").innerHTML = `<span class="copilot-spinner"></span><span>${escapeHtml(msg)}</span>`;
+            }
             return;
           }
           if (response.type === "RENDER_UI") {
@@ -1948,11 +2189,13 @@
       const control = event.target.closest("input,select,button");
       if (control) {
         if (control.tagName === "BUTTON") return;
+        totalClicks++;
         const fname = control.name || control.id;
         rapidClickTimes = rapidClickTimes.filter(t => now - t < 2500);
         rapidClickTimes.push(now);
         if (sameControlClicks.field === fname && (now - sameControlClicks.lastAt) < 3000) {
           sameControlClicks.count++;
+          if (sameControlClicks.count >= 2) bumpFieldFriction(fname, 1);
         } else {
           sameControlClicks = { field: fname, count: 1, lastAt: now };
         }
@@ -1960,14 +2203,19 @@
         hasInteracted = true;
         lastActivityTime = now;
         hesitationTriggered = false;
+        updateErrorRateDisplay();
         if (rapidClickTimes.length >= 4 || sameControlClicks.count >= 4) {
+          bumpFieldFriction(fname, 2);
           setScore(Math.max(score, 85));
           triggerFriction("rage_click", "Repeated rapid clicks detected");
         }
       } else {
+        totalClicks++;
         clickErrors++;
+        if (currentActiveFieldName) bumpFieldFriction(currentActiveFieldName, 1);
+        updateErrorRateDisplay();
         updateCognitiveScore();
-        log(`Missed target click (${clickErrors} misclick${clickErrors === 1 ? "" : "s"}).`);
+        log(`Missed target click (${clickErrors} error${clickErrors === 1 ? "" : "s"} · ${Math.round(getClickErrorRate() * 100)}% error rate).`);
         if (clickErrors >= 4) {
           setScore(80);
           triggerFriction("rage_click", `Repeated misclicks (${clickErrors})`);
@@ -1977,10 +2225,18 @@
 
     formArea.addEventListener("invalid", event => {
       if (isSimplified || isTransitioning) return;
+      totalClicks++;
       clickErrors++;
+      const fname = event.target?.name || event.target?.id;
+      if (fname) attemptedErrorFields.add(fname);
+      bumpFieldFriction(fname, 2);
+      updateErrorRateDisplay();
       updateCognitiveScore();
-      const label = getReadableLabel(event.target, event.target?.name);
-      log(`Validation required: ${label}.`);
+      if (currentActiveFieldName === fname && event.target) {
+        showFieldCopilotFromControl(event.target);
+      }
+      const label = getReadableLabel(event.target, fname);
+      log(`Validation required: ${label} (${Math.round(getClickErrorRate() * 100)}% error rate).`);
       if (clickErrors >= 3) {
         setScore(Math.max(score, 82));
         triggerFriction("rage_click", `Repeated validation errors (${clickErrors})`);
@@ -1993,6 +2249,11 @@
       hasInteracted = true;
       lastActivityTime = Date.now();
       hesitationTriggered = false;
+      const fname = control.name || control.id;
+      if (currentActiveFieldName === fname && getCopilotErrorReason(control, fname) !== currentActiveErrorReason) {
+        if (control.validity?.valid) attemptedErrorFields.delete(fname);
+        showFieldCopilotFromControl(control);
+      }
       if (!editedFields.has(control)) {
         editedFields.add(control);
         recordFormInteraction(`Edited ${getReadableLabel(control, control.name)}`);
@@ -2063,6 +2324,9 @@
       } else if (button.dataset.action === "next") {
         const invalid = firstInvalidControl(root._wizardSteps[currentStep]);
         if (invalid) {
+          const invName = invalid.dataset.field || invalid.name || invalid.id;
+          if (invName) attemptedErrorFields.add(invName);
+          activateFieldCopilot(invalid, invName, getReadableLabel(invalid, invName));
           invalid.reportValidity();
           setWizardStatus("Complete the required fields in this section to continue.");
           log(`Guided Step ${currentStep + 1}: Missing required field (${getReadableLabel(invalid, invalid.name)}).`);
@@ -2108,7 +2372,7 @@
             pendingWizardAstVerified
           );
         }
-      }, 2500);
+      }, 1850);
     });
 
     $("btnDismissSimplify").addEventListener("click", () => {
@@ -2132,7 +2396,10 @@
     $("btnRage").addEventListener("click", () => {
       if (isSimplified || isTransitioning) return;
       interactions = 4;
+      totalClicks += 4;
+      clickErrors += 2;
       $("mClicks").textContent = "4";
+      updateErrorRateDisplay();
       setScore(90);
       triggerFriction("rage_click", "Repeated form clicks");
     });
@@ -2177,6 +2444,7 @@
     });
 
     $("btnRestore").addEventListener("click", () => {
+      snoozeUntil = 0;
       if (isSimplified) restoreFullForm();
       else { resetMetrics(); $("toast").hidden = true; log("Session metrics reset."); }
     });
